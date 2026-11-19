@@ -1,0 +1,10 @@
+# MacOS
+.DS_Store
+
+# Assets
+/assets
+
+# Go
+cpu.pprof
+mem.pprof
+trace.pprof
