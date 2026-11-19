@@ -9,7 +9,6 @@ import (
 	"github.com/mokiat/gog/opt"
 	"github.com/mokiat/gomath/dprec"
 	"github.com/mokiat/gomath/sprec"
-	"github.com/mokiat/lacking/core/spatial/shape3d"
 	"github.com/mokiat/lacking/debug/metric/metricui"
 	"github.com/mokiat/lacking/game"
 	"github.com/mokiat/lacking/game/graphics"
@@ -139,38 +138,12 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	// for the car suspension.
 	physicsScene.SetImpulseDriftAdjustmentRatio(0.06)
 
-	// Course ground: a terrain (static, immovable geometry) so the car
-	// can drive on it. Unlike a body, a terrain has no mass, velocity or
-	// transform of its own, so the contact solver never yields it to the
-	// car. Meshes are specified in world space; the course sits at the
-	// origin, so the numbers match the Blender course directly (ground
-	// top at y=0, 40 x 30, walls 1 high around the perimeter).
-	courseTerrain := physicsScene.Terrains().CreateHandle()
-	courseTerrain.AttachCollisionMesh(physics.CollisionMesh{
-		Shape:                  boxMesh(dprec.NewVec3(0.0, -0.25, 0.0), dprec.NewVec3(20.0, 0.25, 15.0)),
-		FrictionCoefficient:    0.8,
-		RestitutionCoefficient: 0.0,
-	})
-	courseTerrain.AttachCollisionMesh(physics.CollisionMesh{
-		Shape:                  boxMesh(dprec.NewVec3(0.0, 0.5, 15.0), dprec.NewVec3(20.0, 0.5, 0.25)),
-		FrictionCoefficient:    0.5,
-		RestitutionCoefficient: 0.3,
-	})
-	courseTerrain.AttachCollisionMesh(physics.CollisionMesh{
-		Shape:                  boxMesh(dprec.NewVec3(0.0, 0.5, -15.0), dprec.NewVec3(20.0, 0.5, 0.25)),
-		FrictionCoefficient:    0.5,
-		RestitutionCoefficient: 0.3,
-	})
-	courseTerrain.AttachCollisionMesh(physics.CollisionMesh{
-		Shape:                  boxMesh(dprec.NewVec3(20.0, 0.5, 0.0), dprec.NewVec3(0.25, 0.5, 15.0)),
-		FrictionCoefficient:    0.5,
-		RestitutionCoefficient: 0.3,
-	})
-	courseTerrain.AttachCollisionMesh(physics.CollisionMesh{
-		Shape:                  boxMesh(dprec.NewVec3(-20.0, 0.5, 0.0), dprec.NewVec3(0.25, 0.5, 15.0)),
-		FrictionCoefficient:    0.5,
-		RestitutionCoefficient: 0.3,
-	})
+	// Course collision comes from the model itself: the ground and wall
+	// meshes in course.glb carry the "collidable" marker, so packing
+	// turns their triangles into a physics terrain that the engine
+	// creates when the Course model is instantiated above. No
+	// hand-built collider is needed here. (Friction 1.0, restitution
+	// 0.3 for the generated meshes, per the lacking asset pipeline.)
 
 	physicsScene.GlobalAccelerators().Create(physics.NewGravitySolver())
 
@@ -216,42 +189,6 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	return &model.PlayScene{
 		Scene: scene,
 	}
-}
-
-// boxMesh builds a closed triangle mesh for an axis-aligned box centered
-// at center with the given half extents. Triangles are wound so their
-// normals point outward.
-func boxMesh(center, half dprec.Vec3) shape3d.Mesh {
-	cx, cy, cz := center.X, center.Y, center.Z
-	hx, hy, hz := half.X, half.Y, half.Z
-	v0 := dprec.NewVec3(cx-hx, cy-hy, cz-hz)
-	v1 := dprec.NewVec3(cx+hx, cy-hy, cz-hz)
-	v2 := dprec.NewVec3(cx+hx, cy+hy, cz-hz)
-	v3 := dprec.NewVec3(cx-hx, cy+hy, cz-hz)
-	v4 := dprec.NewVec3(cx-hx, cy-hy, cz+hz)
-	v5 := dprec.NewVec3(cx+hx, cy-hy, cz+hz)
-	v6 := dprec.NewVec3(cx+hx, cy+hy, cz+hz)
-	v7 := dprec.NewVec3(cx-hx, cy+hy, cz+hz)
-	return shape3d.NewMesh([]shape3d.Triangle{
-		// Bottom (-Y)
-		shape3d.NewTriangle(v0, v5, v4),
-		shape3d.NewTriangle(v0, v1, v5),
-		// Top (+Y)
-		shape3d.NewTriangle(v3, v6, v2),
-		shape3d.NewTriangle(v3, v7, v6),
-		// Front (+Z)
-		shape3d.NewTriangle(v4, v5, v6),
-		shape3d.NewTriangle(v4, v6, v7),
-		// Back (-Z)
-		shape3d.NewTriangle(v1, v0, v3),
-		shape3d.NewTriangle(v1, v3, v2),
-		// Right (+X)
-		shape3d.NewTriangle(v1, v6, v5),
-		shape3d.NewTriangle(v1, v2, v6),
-		// Left (-X)
-		shape3d.NewTriangle(v0, v7, v3),
-		shape3d.NewTriangle(v0, v4, v7),
-	})
 }
 
 func (c *playScreenComponent) createCamera(scene *graphics.Scene) *graphics.Camera {
