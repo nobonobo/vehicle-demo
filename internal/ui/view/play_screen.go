@@ -5,11 +5,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"example.com/nobo/vehicle-demo/internal/game/car"
 	"example.com/nobo/vehicle-demo/internal/ui/global"
 	"example.com/nobo/vehicle-demo/internal/ui/model"
+	"example.com/nobo/vehicle-demo/internal/ui/widget"
 	"github.com/mokiat/gog/opt"
 	"github.com/mokiat/gomath/dprec"
 	"github.com/mokiat/gomath/sprec"
@@ -40,10 +42,20 @@ type playScreenComponent struct {
 
 	appModel  *model.ApplicationModel
 	playModel *model.PlayModel
+	playScene *model.PlayScene
 
 	carSystem        *car.CarSystem
 	car              *car.Car
 	cameraController *car.CameraController
+	skidMarkSystem   *car.SkidMarkSystem
+
+	// Escape menu: while open, the scene is frozen (time stands
+	// still) and the menu offers Resume, Restart and Home.
+	menuOpen bool
+
+	// Play-start pose, for Restart.
+	vehicleStartPosition dprec.Vec3
+	vehicleStartRotation dprec.Quat
 
 	// TEMP DEBUG: suspension displacement log for the two-wheel
 	// diagnosis, one line every 0.1 s in suspension-log.txt next
@@ -51,6 +63,20 @@ type playScreenComponent struct {
 	suspensionLog      *os.File
 	suspensionLogAccum float64
 	suspensionLogTime  float64
+
+	// Input log: which gamepad index (0..3, -1 = none) is
+	// driving, with the raw trigger readings and the resolved
+	// throttle/brake values, one line every 0.2 s in
+	// input-log.txt next to the executable. Gamepad events
+	// (button presses, stick moves, connects) are also written
+	// to the same file as "event" lines, with their index.
+	// The mutex guards the file: OnGamepadEvent runs on the UI
+	// thread, the periodic rows on the fixed-update thread.
+	inputLog      *os.File
+	inputLogMu    sync.Mutex
+	inputLogAccum float64
+	inputLogTime  float64
+	inputLogIdx   int
 
 	// Params hot reload: each file is checked every half second
 	// and reloaded when its modification time changes.
@@ -90,26 +116,170 @@ func (c *playScreenComponent) OnCreate() {
 	c.playModel = componentData.PlayModel
 
 	playScene := c.playModel.Scene()
-	if playScene == nil {
+	cached := playScene != nil
+	if !cached {
 		playScene = c.createScene()
 		c.playModel.SetScene(playScene)
 	}
+	c.playScene = playScene
+	c.bindPlayScene()
+	if cached {
+		// Coming back from Home starts a fresh run, exactly like
+		// Restart: the car is back on the start line.
+		c.restart()
+	}
+	// The scene is always live on entry (it may have been left
+	// frozen by the menu, e.g. when going Home from the menu).
+	playScene.Scene.Unfreeze()
 	c.engine.SetActiveScene(playScene.Scene)
 	c.engine.ResetDeltaTime()
 }
 
 func (c *playScreenComponent) OnDelete() {
+	if c.playScene != nil {
+		c.playScene.Session = nil
+	}
 	if c.suspensionLog != nil {
 		c.suspensionLog.Close()
+	}
+	if c.inputLog != nil {
+		c.inputLog.Close()
 	}
 	c.engine.SetActiveScene(nil)
 }
 
+// bindPlayScene attaches this component to the (possibly cached)
+// play scene. The driving objects are shared across entries, while
+// the suspension log and the params file states are per entry: the
+// previous entry closed the log, and the file states must start
+// from the files' current modification times so re-entering the
+// view does not trigger a spurious reload.
+func (c *playScreenComponent) bindPlayScene() {
+	scene := c.playScene
+	c.carSystem = scene.CarSystem
+	c.car = scene.Car
+	c.cameraController = scene.CameraController
+	c.skidMarkSystem = scene.SkidMarkSystem
+	c.vehicleStartPosition = scene.StartPosition
+	c.vehicleStartRotation = scene.StartRotation
+	scene.Session = c
+
+	// TEMP DEBUG: reopen the suspension log for this entry.
+	suspensionLog, suspensionLogPath := openSuspensionLog()
+	c.suspensionLog = suspensionLog
+	if c.suspensionLog != nil {
+		fmt.Fprintln(c.suspensionLog, "# t[s] speed[m/s] roll[deg] chassisY[m] chassisContact(1/0) | per wheel: disp[m] contact(1/0) | range=[-0.34,-0.18] rest~-0.29, roll>0 = leaning left")
+		slog.Info("suspension log started", "path", suspensionLogPath)
+	}
+
+	// Reopen the input log for this entry.
+	inputLog, inputLogPath := openInputLog()
+	c.inputLog = inputLog
+	c.inputLogIdx = -2 // force a "# gamepad idx" line on the first row
+	if c.inputLog != nil {
+		fmt.Fprintln(c.inputLog, "# t[s] idx lt rt thr brk accel decel speed | idx=active gamepad 0..3 (-1=none), lt/rt=raw triggers, thr/brk=resolved binding values, accel/decel=car inputs")
+		fmt.Fprintln(c.inputLog, "# event lines: idx action button stick x y | one per GamepadEvent, so every press/move shows which pad it came from")
+		slog.Info("input log started", "path", inputLogPath)
+	}
+
+	c.vehicleParamsFile = newParamsFileState(scene.VehicleParamsPath)
+	c.cameraParamsFile = newParamsFileState(scene.CameraParamsPath)
+	c.inputParamsFile = newParamsFileState(scene.InputParamsPath)
+}
+
+var _ model.PlaySession = (*playScreenComponent)(nil)
+
+// Paused reports whether the escape menu is open.
+func (c *playScreenComponent) Paused() bool {
+	return c.menuOpen
+}
+
+// OnFixedUpdate advances the car, the camera, the params reload
+// and the suspension log for one fixed step. It is called by the
+// scene's fixed-update closure through the play scene's Session,
+// so it always runs on the currently active component.
+func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
+	c.carSystem.OnFixedUpdate(elapsedSeconds)
+	c.cameraController.Update()
+	if c.skidMarkSystem != nil {
+		c.skidMarkSystem.Update(elapsedSeconds)
+	}
+	c.maybeReloadParams(elapsedSeconds)
+	c.maybeLogSuspension(elapsedSeconds)
+	c.maybeLogInput(elapsedSeconds)
+}
+
+// restart returns the car to its play-start state: back on the
+// start line, at a standstill, with the camera behind it.
+func (c *playScreenComponent) restart() {
+	if c.car == nil {
+		return
+	}
+	c.car.Reset(c.vehicleStartPosition, c.vehicleStartRotation)
+	c.carSystem.Reset()
+	c.cameraController.Reset()
+	if c.skidMarkSystem != nil {
+		c.skidMarkSystem.Reset()
+	}
+	c.suspensionLogAccum = 0
+	c.suspensionLogTime = 0
+	if c.suspensionLog != nil {
+		fmt.Fprintln(c.suspensionLog, "# restart")
+	}
+}
+
+func (c *playScreenComponent) onResumeClicked() {
+	c.setMenuOpen(false)
+}
+
+func (c *playScreenComponent) onRestartClicked() {
+	c.restart()
+	c.setMenuOpen(false)
+}
+
+func (c *playScreenComponent) onHomeClicked() {
+	// The scene stays frozen while on Home; OnCreate unfreezes
+	// it when Play is entered again.
+	c.menuOpen = false
+	c.appModel.SetActiveView(model.ViewNameHome)
+}
+
+// setMenuOpen opens or closes the escape menu. While the menu is
+// open the scene is frozen, so time stands still: the physics,
+// the camera, the params reload and the log all stop, and resume
+// exactly where they left off when the menu closes. The menu
+// itself still renders and its buttons still work while frozen.
+func (c *playScreenComponent) setMenuOpen(open bool) {
+	c.menuOpen = open
+	if c.playScene != nil && c.playScene.Scene != nil {
+		if open {
+			c.playScene.Scene.Freeze()
+		} else {
+			c.playScene.Scene.Unfreeze()
+		}
+	}
+	c.Invalidate()
+}
+
 func (c *playScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.KeyboardEvent) bool {
+	// While the escape menu is open, only Escape itself is
+	// handled here; key releases are still passed to the car
+	// system so a key held when the menu opened does not stick.
+	if c.menuOpen {
+		if event.Code == ui.KeyCodeEscape && event.Action == ui.KeyboardActionDown {
+			c.setMenuOpen(false)
+		} else if event.Action == ui.KeyboardActionUp && c.carSystem != nil {
+			c.carSystem.OnKeyboardEvent(event)
+		}
+		return true
+	}
+
 	switch event.Code {
 
 	case ui.KeyCodeEscape:
-		co.Window(c.Scope()).Close()
+		if event.Action == ui.KeyboardActionDown {
+			c.setMenuOpen(true)
+		}
 		return true
 
 	case ui.KeyCodeTab:
@@ -133,6 +303,47 @@ func (c *playScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.Keyb
 	}
 }
 
+// OnGamepadEvent receives gamepad events while the play screen is
+// focused. The gamepad itself is polled by the car system every
+// fixed update (analog sticks and triggers need continuous values,
+// OnGamepadEvent hands the gamepad to the car system and handles
+// the buttons that belong to the screen: the bound menu button
+// toggles the escape menu, the bound camera button cycles the
+// camera. Which buttons those are comes from input.json (see
+// GamepadLayout), so remapping the pad remaps the screen too.
+// A binding applies to the gamepad with its index, or to any
+// gamepad when its index is "*". Every event is also written to
+// the input log with its index, so the log shows exactly which
+// pad produced each input.
+func (c *playScreenComponent) OnGamepadEvent(element *ui.Element, event ui.GamepadEvent) bool {
+	if c.inputLog != nil {
+		c.inputLogMu.Lock()
+		fmt.Fprintf(c.inputLog, "event idx=%d action=%s button=%s stick=%s x=%.3f y=%.3f\n",
+			event.Index, event.Action, event.Button, event.Stick, event.X, event.Y)
+		c.inputLogMu.Unlock()
+	}
+	if c.carSystem != nil && event.Gamepad != nil && event.Gamepad.Connected() {
+		c.carSystem.SetGamepad(event.Gamepad, event.Index)
+	}
+	if event.Action != ui.GamepadActionButtonDown {
+		return false
+	}
+	if c.carSystem != nil {
+		if index, menu := c.carSystem.GamepadMenuBinding(); menu != ui.GamepadButtonNone && event.Button == menu && (index < 0 || index == event.Index) {
+			// The bound menu button toggles the escape menu, like Escape.
+			c.setMenuOpen(!c.menuOpen)
+			return true
+		}
+		if index, camera := c.carSystem.GamepadCameraBinding(); camera != ui.GamepadButtonNone && event.Button == camera && (index < 0 || index == event.Index) {
+			if c.cameraController != nil {
+				c.cameraController.CycleView()
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (c *playScreenComponent) Render() co.Instance {
 	return co.New(std.Element, func() {
 		co.WithData(std.ElementData{
@@ -152,6 +363,63 @@ func (c *playScreenComponent) Render() co.Instance {
 					Left:  opt.V(0),
 					Right: opt.V(0),
 				})
+			}))
+		}
+
+		if c.menuOpen {
+			co.WithChild("pause-menu", co.New(std.Container, func() {
+				co.WithLayoutData(layout.Data{
+					Top:    opt.V(0),
+					Bottom: opt.V(0),
+					Left:   opt.V(0),
+					Right:  opt.V(0),
+				})
+				co.WithData(std.ContainerData{
+					BackgroundColor: opt.V(ui.RGBA(0, 0, 0, 128)),
+					Layout:          layout.Anchor(),
+				})
+
+				co.WithChild("panel", co.New(std.Container, func() {
+					co.WithLayoutData(layout.Data{
+						Width:            opt.V(320),
+						HorizontalCenter: opt.V(0),
+						VerticalCenter:   opt.V(0),
+					})
+					co.WithData(std.ContainerData{
+						BackgroundColor: opt.V(ui.RGBA(0, 0, 0, 192)),
+						Layout: layout.Vertical(layout.VerticalSettings{
+							ContentAlignment: layout.HorizontalAlignmentCenter,
+							ContentSpacing:   15,
+						}),
+					})
+
+					co.WithChild("resume-button", co.New(widget.Button, func() {
+						co.WithData(widget.ButtonData{
+							Text: "Resume",
+						})
+						co.WithCallbackData(widget.ButtonCallbackData{
+							OnClick: c.onResumeClicked,
+						})
+					}))
+
+					co.WithChild("restart-button", co.New(widget.Button, func() {
+						co.WithData(widget.ButtonData{
+							Text: "Restart",
+						})
+						co.WithCallbackData(widget.ButtonCallbackData{
+							OnClick: c.onRestartClicked,
+						})
+					}))
+
+					co.WithChild("home-button", co.New(widget.Button, func() {
+						co.WithData(widget.ButtonData{
+							Text: "Home",
+						})
+						co.WithCallbackData(widget.ButtonCallbackData{
+							OnClick: c.onHomeClicked,
+						})
+					}))
+				}))
 			}))
 		}
 	})
@@ -208,16 +476,13 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	vehicleParams, vehiclePath := car.LoadVehicleParamsOrDefault()
 	cameraParams, cameraPath := car.LoadCameraParamsOrDefault()
 	inputParams, inputPath := car.LoadInputParamsOrDefault()
-	c.vehicleParamsFile = newParamsFileState(vehiclePath)
-	c.cameraParamsFile = newParamsFileState(cameraPath)
-	c.inputParamsFile = newParamsFileState(inputPath)
 
 	vehicle := car.NewCarDefinitionFromParams(vehicleParams).ApplyToModel(scene, car.CarApplyInfo{
 		Model:    vehicleModel,
 		Position: vehiclePosition,
 		Rotation: vehicleRotation,
 	})
-	c.carSystem = car.NewCarSystem(vehicle, car.CarKeyboardConfig{
+	carSystem := car.NewCarSystem(vehicle, car.CarKeyboardConfig{
 		AccelerateKey:             ui.KeyCodeArrowUp,
 		DecelerateKey:             ui.KeyCodeArrowDown,
 		TurnLeftKey:               ui.KeyCodeArrowLeft,
@@ -232,37 +497,60 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 		RecoverEnabled:            inputParams.Keyboard.RecoverEnabled,
 		SteeringSpeedLimitEnabled: inputParams.Keyboard.SteeringSpeedLimitEnabled,
 	})
-	c.car = vehicle
+	// The gamepad setup (enabled / deadzone) lives in input.json
+	// too, but NewCarSystem only takes the keyboard config, so
+	// apply the whole input params here: without this call the
+	// gamepad stays disabled (its zero value) and the triggers
+	// never reach the car, even though the pad is connected.
+	carSystem.ApplyInputParams(inputParams)
 
-	// TEMP DEBUG: suspension displacement log for the two-wheel
-	// diagnosis. The wheel/terrain contacts are tracked from the
-	// solo-collision events.
-	suspensionLog, suspensionLogPath := openSuspensionLog()
-	c.suspensionLog = suspensionLog
-	if c.suspensionLog != nil {
-		fmt.Fprintln(c.suspensionLog, "# t[s] speed[m/s] roll[deg] chassisY[m] chassisContact(1/0) | per wheel: disp[m] contact(1/0) | range=[-0.34,-0.18] rest~-0.29, roll>0 = leaning left")
-		physicsScene.SubscribeSoloCollision(func(bodyID physics.BodyID, terrainID physics.TerrainID, started bool) {
-			vehicle.NoteSoloCollision(bodyID, started)
-		})
-		slog.Info("suspension log started", "path", suspensionLogPath)
-	}
+	// TEMP DEBUG: the wheel/terrain contacts are tracked from the
+	// solo-collision events for the suspension log (opened per
+	// entry in bindPlayScene).
+	physicsScene.SubscribeSoloCollision(func(bodyID physics.BodyID, terrainID physics.TerrainID, started bool) {
+		vehicle.NoteSoloCollision(bodyID, started)
+	})
 
 	graphicsCamera := c.createCamera(scene.Graphics())
 	scene.Graphics().SetActiveCamera(graphicsCamera)
-	c.cameraController = car.NewCameraController(scene, graphicsCamera, vehicle.Chassis().Body())
-	c.cameraController.ApplyVehicleParams(vehicleParams)
-	c.cameraController.ApplyParams(cameraParams)
+	cameraController := car.NewCameraController(scene, graphicsCamera, vehicle.Chassis().Body())
+	cameraController.ApplyVehicleParams(vehicleParams)
+	cameraController.ApplyParams(cameraParams)
 
+	// Skid marks: a pool of flat dark quads, laid where the wheels
+	// slip. Created with the scene so the mark nodes survive
+	// Home -> Play re-entries.
+	var skidMarkSystem *car.SkidMarkSystem
+	if sceneData.SkidMark != nil {
+		skidMarkSystem = car.NewSkidMarkSystem(scene, sceneData.SkidMark, vehicle)
+	}
+
+	playScene := &model.PlayScene{
+		Scene:             scene,
+		CarSystem:         carSystem,
+		Car:               vehicle,
+		CameraController:  cameraController,
+		SkidMarkSystem:    skidMarkSystem,
+		StartPosition:     vehiclePosition,
+		StartRotation:     vehicleRotation,
+		VehicleParamsPath: vehiclePath,
+		CameraParamsPath:  cameraPath,
+		InputParamsPath:   inputPath,
+	}
+	// The closure dispatches to the currently active component
+	// through the scene's Session, so a Home -> Play re-entry
+	// (which recreates the component but reuses this scene) keeps
+	// working: the new component's input reaches the car, and the
+	// escape menu still pauses it.
 	scene.SubscribeFixedUpdate(func(elapsedTime time.Duration) {
-		c.carSystem.OnFixedUpdate(elapsedTime.Seconds())
-		c.cameraController.Update()
-		c.maybeReloadParams(elapsedTime.Seconds())
-		c.maybeLogSuspension(elapsedTime.Seconds())
+		session := playScene.Session
+		if session == nil || session.Paused() {
+			return
+		}
+		session.OnFixedUpdate(elapsedTime.Seconds())
 	})
 
-	return &model.PlayScene{
-		Scene: scene,
-	}
+	return playScene
 }
 
 // TEMP DEBUG: writes one suspension sample every 0.1 s to
@@ -291,6 +579,58 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// maybeLogInput writes one input sample every 0.2 s to
+// input-log.txt: the active gamepad index, the raw trigger
+// readings and the resolved throttle/brake values. When the
+// active gamepad changes (a pad connects, disconnects, or
+// another slot takes over) a "# gamepad idx N" line marks it,
+// so the log always shows which pad the input came from.
+// Runs on the fixed-update thread.
+func (c *playScreenComponent) maybeLogInput(elapsedSeconds float64) {
+	if c.inputLog == nil || c.carSystem == nil {
+		return
+	}
+	c.inputLogAccum += elapsedSeconds
+	if c.inputLogAccum < 0.2 {
+		return
+	}
+	c.inputLogAccum = 0.0
+	c.inputLogTime += 0.2
+	idx, lt, rt, thr, brk, accel, decel := c.carSystem.GamepadInputState()
+	c.inputLogMu.Lock()
+	defer c.inputLogMu.Unlock()
+	if idx != c.inputLogIdx {
+		c.inputLogIdx = idx
+		if idx < 0 {
+			fmt.Fprintln(c.inputLog, "# gamepad disconnected (no usable pad)")
+		} else {
+			fmt.Fprintf(c.inputLog, "# gamepad idx %d active\n", idx)
+		}
+	}
+	speed := 0.0
+	if c.car != nil {
+		speed = c.car.SuspensionState().Speed
+	}
+	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f\n",
+		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed)
+}
+
+// Input log next to the executable, falling back to the working
+// directory. Returns the file and its path.
+func openInputLog() (*os.File, string) {
+	dir := "."
+	if exe, err := os.Executable(); err == nil {
+		dir = filepath.Dir(exe)
+	}
+	path := filepath.Join(dir, "input-log.txt")
+	file, err := os.Create(path)
+	if err != nil {
+		slog.Warn("input log unavailable", "path", path, "error", err)
+		return nil, ""
+	}
+	return file, path
 }
 
 // TEMP DEBUG: suspension log next to the executable, falling back to

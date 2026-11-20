@@ -12,12 +12,14 @@ func LoadPlayData(engine *game.Engine, resourceSet *game.ResourceSet) async.Prom
 		resourceSet.FetchResource("board.dat", &data.Board),
 		resourceSet.FetchResource("course.dat", &data.Course),
 		resourceSet.FetchResource("vehicle.dat", &data.Vehicle),
+		resourceSet.FetchResource("skidmark.dat", &data.SkidMark),
 	), &data)
 }
 
 type PlayData struct {
-	Scene   *game.ModelTemplate
-	Board   *game.ModelTemplate
-	Course  *game.ModelTemplate
-	Vehicle *game.ModelTemplate
+	Scene    *game.ModelTemplate
+	Board    *game.ModelTemplate
+	Course   *game.ModelTemplate
+	Vehicle  *game.ModelTemplate
+	SkidMark *game.ModelTemplate
 }

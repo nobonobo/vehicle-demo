@@ -100,6 +100,7 @@ type AxisDefinition struct {
 	springDamping         float64
 	coiloverRelaxedLength float64
 	antiRollBarStiffness  float64
+	corneringStiffness    float64
 	maxSteeringAngle      dprec.Angle
 	maxAcceleration       float64
 	maxBraking            float64
@@ -147,6 +148,13 @@ func (d *AxisDefinition) WithCoiloverRelaxedLength(length float64) *AxisDefiniti
 
 func (d *AxisDefinition) WithAntiRollBarStiffness(stiffness float64) *AxisDefinition {
 	d.antiRollBarStiffness = stiffness
+	return d
+}
+
+// WithCorneringStiffness sets the tire's lateral stiffness in N per
+// radian of slip angle (0 disables the tire model).
+func (d *AxisDefinition) WithCorneringStiffness(stiffness float64) *AxisDefinition {
+	d.corneringStiffness = stiffness
 	return d
 }
 
@@ -242,6 +250,7 @@ func NewCarDefinitionFromParams(params VehicleParams) *CarDefinition {
 			WithSpringDamping(axis.SpringDamping).
 			WithCoiloverRelaxedLength(axis.CoiloverRelaxedLength).
 			WithAntiRollBarStiffness(axis.AntiRollBarStiffness).
+			WithCorneringStiffness(axis.CorneringStiffness).
 			WithLeftWheelDefinition(NewWheelDefinition().WithNodeName(axis.LeftWheelNode)).
 			WithRightWheelDefinition(NewWheelDefinition().WithNodeName(axis.RightWheelNode)).
 			WithLeftHubDefinition(NewHubDefinition().WithNodeName(axis.LeftHubNode)).
@@ -297,6 +306,13 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 		stopLights: findNodes(scene, info.Model, d.chassisDef.stopLightNodeNames),
 	}
 
+	// Tire model: each wheel's lateral force is clamped to the
+	// friction limit (mu * static normal force). The static load
+	// per wheel is the total weight shared equally over four
+	// wheels; load transfer is ignored for the clamp.
+	totalMass := d.params.Chassis.Mass + 4.0*(d.params.Wheels.Mass+d.params.Hubs.Mass)
+	maxTireForce := d.params.Wheels.Friction * totalMass * 9.8 / 4.0
+
 	var axes []*Axis
 	for _, axisDef := range d.axesDef {
 		springOffset := dprec.NewVec3(0.0, -axisDef.springLength, 0.0)
@@ -317,6 +333,14 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 		chassisBar := NewAntiRollBarChassisSolver(chassisBody, leftWheel.Body(), rightWheel.Body(), axisDef.width, axisDef.antiRollBarStiffness)
 		physicsScene.BodyAccelerators().Create(chassisBody.ID(), chassisBar)
 
+		// Slip-angle tire model: one solver per wheel, registered
+		// on the chassis so the lateral force lands at the wheel's
+		// offset and yaws the car.
+		leftTire := NewTireSolver(leftWheel.Body(), chassisBody, axisDef.corneringStiffness, maxTireForce)
+		rightTire := NewTireSolver(rightWheel.Body(), chassisBody, axisDef.corneringStiffness, maxTireForce)
+		physicsScene.BodyAccelerators().Create(chassisBody.ID(), leftTire)
+		physicsScene.BodyAccelerators().Create(chassisBody.ID(), rightTire)
+
 		axes = append(axes, &Axis{
 			positionY:          axisDef.position.Y,
 			centerOfMass:       com,
@@ -330,6 +354,7 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 			rightHub:           rightHub,
 			antiRollBars:       [2]*AntiRollBarSolver{leftBar, rightBar},
 			antiRollBarChassis: chassisBar,
+			tireSolvers:        [2]*TireSolver{leftTire, rightTire},
 		})
 	}
 
@@ -566,6 +591,35 @@ func (c *Car) Axes() []*Axis {
 	return c.axes
 }
 
+// Reset restores the car to its play-start configuration: the
+// chassis, wheels and hubs return to the given position and
+// rotation with zero velocity, as if the scene had just been
+// created. The suspension constraints settle over the next few
+// physics steps; the steering direction is reapplied by the car
+// system on the next fixed update.
+func (c *Car) Reset(position dprec.Vec3, rotation dprec.Quat) {
+	resetBody := func(body physics.BodyHandle, relativePosition dprec.Vec3) {
+		body.SetPosition(dprec.Vec3Sum(position, dprec.QuatVec3Rotation(rotation, relativePosition)))
+		body.SetRotation(rotation)
+		body.SetVelocity(dprec.ZeroVec3())
+		body.SetAngularVelocity(dprec.ZeroVec3())
+	}
+	resetBody(c.chassis.body, vec3(c.params.Chassis.CenterOfMass))
+	for _, axis := range c.axes {
+		for i, wheel := range []*Wheel{axis.leftWheel, axis.rightWheel} {
+			resetBody(wheel.body, wheel.relativePosition)
+			hub := axis.leftHub
+			if i == 1 {
+				hub = axis.rightHub
+			}
+			if hub != nil {
+				resetBody(hub.body, wheel.relativePosition)
+			}
+		}
+	}
+	c.contact = make(map[physics.BodyID]bool)
+}
+
 // ApplyParams retunes the car live from reloaded params: masses,
 // inertias, suspension (coilover frequency/damping/relaxed length,
 // spring length via the anchor offset, suspension length via the
@@ -649,6 +703,7 @@ type Axis struct {
 	rightHub           *Hub
 	antiRollBars       [2]*AntiRollBarSolver
 	antiRollBarChassis *AntiRollBarChassisSolver
+	tireSolvers        [2]*TireSolver
 }
 
 func (a *Axis) applyParams(params AxisParams, wheels WheelParams, hubs HubParams) {
@@ -682,6 +737,9 @@ func (a *Axis) applyParams(params AxisParams, wheels WheelParams, hubs HubParams
 		bar.SetStiffness(params.AntiRollBarStiffness)
 	}
 	a.antiRollBarChassis.SetStiffness(params.AntiRollBarStiffness)
+	for _, tire := range a.tireSolvers {
+		tire.SetStiffness(params.CorneringStiffness)
+	}
 }
 
 func (a *Axis) MaxSteeringAngle() dprec.Angle {

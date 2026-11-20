@@ -67,3 +67,7 @@ var _ = dsl.Save("board.dat",
 var _ = dsl.Save("course.dat",
 	dsl.OpenGLTFModel("resources/raw/models/course.glb"),
 )
+
+var _ = dsl.Save("skidmark.dat",
+	dsl.OpenGLTFModel("resources/raw/models/skidmark.glb"),
+)

@@ -1,8 +1,10 @@
 package model
 
 import (
+	"github.com/mokiat/gomath/dprec"
 	"github.com/mokiat/lacking/game"
 
+	"example.com/nobo/vehicle-demo/internal/game/car"
 	"example.com/nobo/vehicle-demo/internal/game/data"
 )
 
@@ -31,6 +33,41 @@ func (m *PlayModel) SetScene(scene *PlayScene) {
 	m.scene = scene
 }
 
+// PlaySession is the per-entry controller for a cached play scene.
+// The play screen component sets it on entry and clears it on
+// exit; the scene's fixed-update closure calls it. The scene
+// itself is cached across Home -> Play re-entries, but the
+// component is recreated on every entry, so without this the new
+// component's input would never reach the car (the old closure
+// would keep driving from the deleted component's stale key
+// state, and the escape menu could no longer pause the car).
+type PlaySession interface {
+	// Paused reports whether the escape menu is open.
+	Paused() bool
+	// OnFixedUpdate advances the car, the camera, the params
+	// reload and the suspension log for one fixed step.
+	OnFixedUpdate(elapsedSeconds float64)
+}
+
 type PlayScene struct {
 	Scene *game.Scene
+
+	// Session objects, created with the scene and shared by every
+	// entry into the play view.
+	CarSystem        *car.CarSystem
+	Car              *car.Car
+	CameraController *car.CameraController
+	SkidMarkSystem   *car.SkidMarkSystem
+	StartPosition    dprec.Vec3
+	StartRotation    dprec.Quat
+
+	// Paths of the hot-reloaded params files, for re-initialising
+	// the per-entry file states without a spurious reload.
+	VehicleParamsPath string
+	CameraParamsPath  string
+	InputParamsPath   string
+
+	// Session is the currently active play screen component
+	// (nil while the play view is not shown).
+	Session PlaySession
 }

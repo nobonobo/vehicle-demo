@@ -71,6 +71,16 @@ func (c *CameraController) ApplyVehicleParams(params VehicleParams) {
 	c.driverOrigin = dprec.Vec3Diff(vec3(params.Chassis.DriverOrigin), c.centerOfMass)
 }
 
+// Reset re-initializes the chase anchor behind the car, as at
+// play start. It must be called after the car itself was reset,
+// so the target body is already back on the start line. The
+// active view is kept.
+func (c *CameraController) Reset() {
+	targetPosition := c.targetBody.Position()
+	forward := dprec.QuatVec3Rotation(c.targetBody.Rotation(), dprec.NewVec3(0.0, 0.0, 1.0))
+	c.anchorPos = dprec.Vec3Diff(targetPosition, dprec.Vec3Prod(forward, 6.0))
+}
+
 // CycleView switches to the next view in the configured order.
 func (c *CameraController) CycleView() {
 	if len(c.views) == 0 {

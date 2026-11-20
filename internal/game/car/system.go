@@ -2,6 +2,7 @@ package car
 
 import (
 	"github.com/mokiat/gomath/dprec"
+	"github.com/mokiat/lacking/app"
 	"github.com/mokiat/lacking/ui"
 )
 
@@ -56,6 +57,22 @@ type CarSystem struct {
 	gear           CarGear
 	recover        bool
 	lightsOn       bool
+
+	// Gamepad input, driven alongside the keyboard: the play
+	// screen hands connected gamepads over via SetGamepad,
+	// and updateKeyboard blends them in (whichever device is
+	// moved wins for that axis). The engine exposes four
+	// gamepad slots (index 0..3); each slot holds the gamepad
+	// its events reported, empty until one arrives. The layout
+	// maps each driving action to a gamepad binding from
+	// input.json (see GamepadLayout); a binding applies to the
+	// gamepad with its index, or to any gamepad when its index
+	// is "*".
+	gamepads        [4]app.Gamepad
+	gamepadEnabled  bool
+	gamepadDeadzone float64
+	gamepadLayout   gamepadLayout
+	gamepadRecover  bool
 }
 
 func NewCarSystem(car *Car, keyboard CarKeyboardConfig) *CarSystem {
@@ -80,6 +97,51 @@ func (s *CarSystem) ApplyParams(params VehicleParams) []string {
 	return s.car.ApplyParams(params)
 }
 
+// SetGamepad hands a connected gamepad to the car system, so
+// it can be polled alongside the keyboard. index is the gamepad
+// number 0..3 the event reported; the gamepad is kept in that
+// slot. Pass nil to clear the slot (for example when the
+// gamepad is disconnected). Slots start empty and fill as
+// events arrive, so all four indices are tracked.
+func (s *CarSystem) SetGamepad(gamepad app.Gamepad, index int) {
+	if index < 0 || index >= len(s.gamepads) {
+		return
+	}
+	s.gamepads[index] = gamepad
+}
+
+// activeGamepad returns the first connected and supported
+// gamepad in slot order 0..3, with its index, or nil and -1
+// when no gamepad is usable.
+func (s *CarSystem) activeGamepad() (app.Gamepad, int) {
+	for index, gamepad := range s.gamepads {
+		if gamepad == nil {
+			continue
+		}
+		if !gamepad.Connected() || !gamepad.Supported() {
+			continue
+		}
+		return gamepad, index
+	}
+	return nil, -1
+}
+
+// GamepadInputState reports the active gamepad's index (-1 when
+// none is usable) and the values the input log shows: the raw
+// trigger readings, the resolved throttle/brake binding values,
+// and the blended acceleration/deceleration the car is using.
+func (s *CarSystem) GamepadInputState() (index int, leftTrigger, rightTrigger, throttle, brake, acceleration, deceleration float64) {
+	gamepad, index := s.activeGamepad()
+	if gamepad == nil {
+		return -1, 0, 0, 0, 0, s.acceleration, s.deceleration
+	}
+	return index,
+		gamepad.LeftTrigger(), gamepad.RightTrigger(),
+		s.gamepadLayout.throttle.value(gamepad, index, s.gamepadDeadzone),
+		s.gamepadLayout.brake.value(gamepad, index, s.gamepadDeadzone),
+		s.acceleration, s.deceleration
+}
+
 // ApplyInputParams retunes the keyboard response speeds and the
 // steering assists from reloaded input params.
 func (s *CarSystem) ApplyInputParams(params InputParams) {
@@ -89,6 +151,39 @@ func (s *CarSystem) ApplyInputParams(params InputParams) {
 	s.keyboard.SteeringRestoreSpeed = params.Keyboard.SteeringRestoreSpeed
 	s.keyboard.RecoverEnabled = params.Keyboard.RecoverEnabled
 	s.keyboard.SteeringSpeedLimitEnabled = params.Keyboard.SteeringSpeedLimitEnabled
+	s.gamepadEnabled = params.Gamepad.Enabled
+	s.gamepadDeadzone = params.Gamepad.Deadzone
+	s.gamepadLayout = params.Gamepad.Layout.resolve()
+}
+
+// GamepadCameraBinding returns the gamepad index (-1 = any) and
+// the ui button bound to the camera cycle action, so the play
+// screen can match ButtonDown events against the layout.
+func (s *CarSystem) GamepadCameraBinding() (int, ui.GamepadButton) {
+	b := s.gamepadLayout.camera
+	return b.index, b.uiButton()
+}
+
+// GamepadMenuBinding returns the gamepad index (-1 = any) and the
+// ui button bound to the escape menu action.
+func (s *CarSystem) GamepadMenuBinding() (int, ui.GamepadButton) {
+	b := s.gamepadLayout.menu
+	return b.index, b.uiButton()
+}
+
+// Reset clears the driving state for a restart: inputs, gear and
+// held keys return to their play-start values.
+func (s *CarSystem) Reset() {
+	s.steeringInput = 0
+	s.steeringAmount = 0
+	s.acceleration = 0
+	s.deceleration = 0
+	s.gear = CarGearForward
+	s.recover = false
+	s.lightsOn = false
+	for key := range s.keyStates {
+		s.keyStates[key] = false
+	}
 }
 
 func (s *CarSystem) OnKeyboardEvent(event ui.KeyboardEvent) bool {
@@ -107,6 +202,54 @@ func (s *CarSystem) OnKeyboardEvent(event ui.KeyboardEvent) bool {
 func (s *CarSystem) OnFixedUpdate(elapsedSeconds float64) {
 	s.updateKeyboard(elapsedSeconds)
 	s.updateCar(elapsedSeconds)
+}
+
+// applyGamepadInput blends gamepad input into the driving state,
+// so the keyboard and the gamepad coexist: whichever device is
+// moved wins for that axis. The bindings come from input.json
+// (see GamepadLayout): left/right steer, throttle/brake are the
+// pedals, shift-up/down select Drive/Reverse, recover holds the
+// same role as the keyboard Recover key. A disconnected,
+// unsupported or disabled gamepad contributes nothing, so the
+// keyboard keeps working alone.
+func (s *CarSystem) applyGamepadInput() {
+	if !s.gamepadEnabled {
+		return
+	}
+	gamepad, index := s.activeGamepad()
+	if gamepad == nil {
+		return
+	}
+	layout := s.gamepadLayout
+	// Steering: the left/right bindings resolve to 0..1 amounts
+	// (how far the bound axis half is deflected); the difference
+	// is the steering. Beyond the deadzone the pad sets the
+	// steering directly, overriding the keyboard ramp; centred,
+	// the keyboard ramp carries on from wherever it is.
+	left := layout.left.value(gamepad, index, s.gamepadDeadzone)
+	right := layout.right.value(gamepad, index, s.gamepadDeadzone)
+	if steer := right - left; steer != 0 {
+		s.steeringInput = steer
+	}
+	// Pedals: take the larger of the keyboard ramp and the bound
+	// trigger/button, so either device can drive.
+	if accel := layout.throttle.value(gamepad, index, s.gamepadDeadzone); accel > s.acceleration {
+		s.acceleration = accel
+	}
+	if brake := layout.brake.value(gamepad, index, s.gamepadDeadzone); brake > s.deceleration {
+		s.deceleration = brake
+	}
+	// Gear: level-triggered, like the keyboard ShiftUp/ShiftDown
+	// keys below.
+	if layout.shiftDown.pressed(gamepad, index) {
+		s.gear = CarGearReverse
+	}
+	if layout.shiftUp.pressed(gamepad, index) {
+		s.gear = CarGearForward
+	}
+	// Recover: remembered for the keyboard line below, which
+	// ORs the keyboard key and the gamepad button.
+	s.gamepadRecover = layout.recover.pressed(gamepad, index)
 }
 
 func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
@@ -169,6 +312,11 @@ func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
 		}
 	}
 
+	// Gamepad input blends in here, after the keyboard ramp and
+	// before the steering amount is derived, so the gamepad's
+	// analog values flow through the same recover/gear logic.
+	s.applyGamepadInput()
+
 	maxSteeringAngle := s.car.Axes()[0].MaxSteeringAngle()
 	steeringAngle := maxSteeringAngle * dprec.Angle(s.steeringInput)
 
@@ -199,7 +347,7 @@ func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
 	if s.keyStates[keyboard.ShiftUpKey] {
 		s.gear = CarGearForward
 	}
-	s.recover = s.keyStates[keyboard.RecoverKey]
+	s.recover = s.keyStates[keyboard.RecoverKey] || s.gamepadRecover
 }
 
 func (s *CarSystem) updateCar(elapsedSeconds float64) {

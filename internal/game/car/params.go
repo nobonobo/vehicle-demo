@@ -97,7 +97,11 @@ type HubParams struct {
 // anti-roll bar rate in N/m: the bar pushes the more-compressed
 // wheel down and pulls the less-compressed wheel up, in proportion
 // to the left/right suspension deflection difference. 0 disables
-// the bar (the original behaviour).
+// the bar (the original behaviour). CorneringStiffness is the
+// tire's lateral stiffness in N per radian of slip angle: the wheel
+// generates a lateral force proportional to its slip angle, up to
+// the friction limit, so a slide is caught and the car returns to
+// grip. 0 disables the tire model (the original behaviour).
 type AxisParams struct {
 	Position              [3]float64 `json:"position"`
 	Width                 float64    `json:"width"`
@@ -107,6 +111,7 @@ type AxisParams struct {
 	SpringDamping         float64    `json:"springDamping"`
 	CoiloverRelaxedLength float64    `json:"coiloverRelaxedLength"`
 	AntiRollBarStiffness  float64    `json:"antiRollBarStiffness"`
+	CorneringStiffness    float64    `json:"corneringStiffness"`
 	MaxSteeringAngle      float64    `json:"maxSteeringAngle"`
 	MaxAcceleration       float64    `json:"maxAcceleration"`
 	MaxBraking            float64    `json:"maxBraking"`
@@ -118,10 +123,12 @@ type AxisParams struct {
 }
 
 // InputParams is the whole content of params/input.json. Everything
-// keyboard-related lives under the "keyboard" key, so other input
-// devices can get their own section later.
+// keyboard-related lives under the "keyboard" key, everything
+// gamepad-related under the "gamepad" key, so other input devices
+// can get their own section later.
 type InputParams struct {
 	Keyboard KeyboardParams `json:"keyboard"`
+	Gamepad  GamepadParams  `json:"gamepad"`
 }
 
 // KeyboardParams are the keyboard response speeds (per second) and
@@ -139,6 +146,59 @@ type KeyboardParams struct {
 	SteeringRestoreSpeed      float64 `json:"steeringRestoreSpeed"`
 	RecoverEnabled            bool    `json:"recoverEnabled"`
 	SteeringSpeedLimitEnabled bool    `json:"steeringSpeedLimitEnabled"`
+}
+
+// GamepadLayout maps each driving action to a gamepad binding
+// string "index:source:modifier", for example "0:axis0:-" (steer
+// left on the primary pad's left stick) or "0:button7:+"
+// (throttle on the primary pad's RT). The index is the gamepad
+// number 0..3 ("*" matches any); the source is axisN or buttonN
+// in the standard-layout numbering (axis 0/1 = left stick, 2/3 =
+// right stick, 4/5 = triggers; button 0..3 = A/B/X/Y, 4/5 =
+// LB/RB, 6/7 = LT/RT, 8/9 = Back/Start, 10/11 = stick presses,
+// 12..15 = D-pad). The modifier is "-" or "+" for an axis half,
+// "+" for an analog button (0..1), "bool" for a digital button.
+// An empty string means the action is unbound.
+type GamepadLayout struct {
+	Left      string `json:"left"`
+	Right     string `json:"right"`
+	Throttle  string `json:"throttle"`
+	Brake     string `json:"brake"`
+	ShiftUp   string `json:"shift-up"`
+	ShiftDown string `json:"shift-down"`
+	Camera    string `json:"camera"`
+	Recover   string `json:"recover"`
+	Menu      string `json:"menu"`
+}
+
+// DefaultGamepadLayout is the layout the game shipped with: left
+// stick steers, RT accelerates, LT brakes, D-pad up/down selects
+// Drive/Reverse, RB cycles the camera, Start opens the menu.
+func DefaultGamepadLayout() GamepadLayout {
+	return GamepadLayout{
+		Left:      "*:axis0:-",
+		Right:     "*:axis0:+",
+		Throttle:  "*:button7:+",
+		Brake:     "*:button6:+",
+		ShiftUp:   "*:button12:bool",
+		ShiftDown: "*:button13:bool",
+		Camera:    "*:button5:bool",
+		Recover:   "",
+		Menu:      "*:button9:bool",
+	}
+}
+
+// GamepadParams is the gamepad setup. Enabled turns gamepad input
+// on (a connected standard-layout gamepad then drives alongside
+// the keyboard); Deadzone is the left-stick deadzone, the stick
+// deflection around centre that is ignored (0..0.5). Layout maps
+// each driving action to a gamepad binding (see GamepadLayout);
+// it is live-applied, so editing input.json remaps the pad
+// without a restart.
+type GamepadParams struct {
+	Enabled  bool          `json:"enabled"`
+	Deadzone float64       `json:"deadzone"`
+	Layout   GamepadLayout `json:"layout"`
 }
 
 // CameraViewKind selects how a camera view is positioned.
@@ -223,6 +283,7 @@ func DefaultVehicleParams() VehicleParams {
 				SpringDamping:         0.8,
 				CoiloverRelaxedLength: 0.0,
 				AntiRollBarStiffness:  0.0,
+				CorneringStiffness:    5000.0,
 				MaxSteeringAngle:      45.0,
 				MaxAcceleration:       145 * 1.4,
 				MaxBraking:            250 * 1.5,
@@ -241,6 +302,7 @@ func DefaultVehicleParams() VehicleParams {
 				SpringDamping:         0.8,
 				CoiloverRelaxedLength: 0.0,
 				AntiRollBarStiffness:  0.0,
+				CorneringStiffness:    5000.0,
 				MaxSteeringAngle:      0.0,
 				MaxAcceleration:       145 * 1.4,
 				MaxBraking:            180 * 3.0,
@@ -297,6 +359,11 @@ func DefaultInputParams() InputParams {
 			SteeringRestoreSpeed:      6.0,
 			RecoverEnabled:            true,
 			SteeringSpeedLimitEnabled: false,
+		},
+		Gamepad: GamepadParams{
+			Enabled:  true,
+			Deadzone: 0.08,
+			Layout:   DefaultGamepadLayout(),
 		},
 	}
 }
@@ -359,6 +426,9 @@ func (p VehicleParams) Validate() error {
 		if axis.AntiRollBarStiffness < 0 {
 			return fmt.Errorf("axes[%d].antiRollBarStiffness must not be negative, got %v", i, axis.AntiRollBarStiffness)
 		}
+		if axis.CorneringStiffness < 0 {
+			return fmt.Errorf("axes[%d].corneringStiffness must not be negative, got %v", i, axis.CorneringStiffness)
+		}
 		if axis.MaxAcceleration < 0 {
 			return fmt.Errorf("axes[%d].maxAcceleration must not be negative, got %v", i, axis.MaxAcceleration)
 		}
@@ -418,7 +488,27 @@ func (p CameraParams) Validate() error {
 
 // Validate rejects input values the keyboard handling cannot use.
 func (p InputParams) Validate() error {
-	return p.Keyboard.Validate()
+	if err := p.Keyboard.Validate(); err != nil {
+		return err
+	}
+	return p.Gamepad.Validate()
+}
+
+// Validate rejects gamepad values the gamepad handling cannot use.
+func (p GamepadParams) Validate() error {
+	if p.Deadzone < 0 || p.Deadzone >= 0.5 {
+		return fmt.Errorf("gamepad deadzone must be in [0, 0.5), got %v", p.Deadzone)
+	}
+	for _, binding := range []string{
+		p.Layout.Left, p.Layout.Right, p.Layout.Throttle, p.Layout.Brake,
+		p.Layout.ShiftUp, p.Layout.ShiftDown, p.Layout.Camera,
+		p.Layout.Recover, p.Layout.Menu,
+	} {
+		if err := validateGamepadBinding(binding); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Validate rejects keyboard values the keyboard handling cannot use.

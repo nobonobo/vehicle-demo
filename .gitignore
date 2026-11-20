@@ -9,3 +9,5 @@ cpu.pprof
 mem.pprof
 trace.pprof
 *.log
+*.txt
+*.ps1
