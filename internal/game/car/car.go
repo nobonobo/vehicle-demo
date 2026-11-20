@@ -10,6 +10,8 @@
 package car
 
 import (
+	"math"
+
 	"github.com/mokiat/gomath/dprec"
 	"github.com/mokiat/lacking/core/spatial/placement3d"
 	"github.com/mokiat/lacking/core/spatial/shape3d"
@@ -90,20 +92,22 @@ func NewAxisDefinition() *AxisDefinition {
 }
 
 type AxisDefinition struct {
-	position         dprec.Vec3
-	width            float64
-	suspensionLength float64
-	springLength     float64
-	springFrequency  float64
-	springDamping    float64
-	maxSteeringAngle dprec.Angle
-	maxAcceleration  float64
-	maxBraking       float64
-	reverseRatio     float64
-	leftWheelDef     *WheelDefinition
-	rightWheelDef    *WheelDefinition
-	leftHubDef       *HubDefinition
-	rightHubDef      *HubDefinition
+	position              dprec.Vec3
+	width                 float64
+	suspensionLength      float64
+	springLength          float64
+	springFrequency       float64
+	springDamping         float64
+	coiloverRelaxedLength float64
+	antiRollBarStiffness  float64
+	maxSteeringAngle      dprec.Angle
+	maxAcceleration       float64
+	maxBraking            float64
+	reverseRatio          float64
+	leftWheelDef          *WheelDefinition
+	rightWheelDef         *WheelDefinition
+	leftHubDef            *HubDefinition
+	rightHubDef           *HubDefinition
 }
 
 func (d *AxisDefinition) WithPosition(position dprec.Vec3) *AxisDefinition {
@@ -133,6 +137,16 @@ func (d *AxisDefinition) WithSpringFrequency(frequency float64) *AxisDefinition 
 
 func (d *AxisDefinition) WithSpringDamping(damping float64) *AxisDefinition {
 	d.springDamping = damping
+	return d
+}
+
+func (d *AxisDefinition) WithCoiloverRelaxedLength(length float64) *AxisDefinition {
+	d.coiloverRelaxedLength = length
+	return d
+}
+
+func (d *AxisDefinition) WithAntiRollBarStiffness(stiffness float64) *AxisDefinition {
+	d.antiRollBarStiffness = stiffness
 	return d
 }
 
@@ -177,10 +191,13 @@ func (d *AxisDefinition) WithReverseRatio(ratio float64) *AxisDefinition {
 }
 
 func NewCarDefinition() *CarDefinition {
-	return &CarDefinition{}
+	return &CarDefinition{
+		params: DefaultVehicleParams(),
+	}
 }
 
 type CarDefinition struct {
+	params     VehicleParams
 	chassisDef *ChassisDefinition
 	axesDef    []*AxisDefinition
 }
@@ -197,51 +214,44 @@ func (d *CarDefinition) WithAxisDefinition(def *AxisDefinition) *CarDefinition {
 
 // NewRallyCarDefinition returns the car definition used by rally-mka:
 // a 260 kg chassis, 20 kg wheels, coilover suspension and 45 degrees
-// of front steering.
+// of front steering. It is the default vehicle params in definition
+// form; the game normally builds from params/vehicle.json instead.
 func NewRallyCarDefinition() *CarDefinition {
+	return NewCarDefinitionFromParams(DefaultVehicleParams())
+}
+
+// NewCarDefinitionFromParams builds a car definition from the loaded
+// vehicle params.
+func NewCarDefinitionFromParams(params VehicleParams) *CarDefinition {
 	chassisDef := NewChassisDefinition().
-		WithNodeName("Chassis").
-		WithHeadLightNodeNames("FLLight", "FRLight").
-		WithTailLightNodeNames("BLLight", "BRLight").
-		WithBeamLightNodeNames("FLBeamLight", "FRBeamLight").
-		WithStopLightNodeNames("BLStopLight", "BRStopLight")
+		WithNodeName(params.Chassis.NodeName).
+		WithHeadLightNodeNames(params.Chassis.HeadLightNodes...).
+		WithTailLightNodeNames(params.Chassis.TailLightNodes...).
+		WithBeamLightNodeNames(params.Chassis.BeamLightNodes...).
+		WithStopLightNodeNames(params.Chassis.StopLightNodes...)
 
-	frontAxisDef := NewAxisDefinition().
-		WithPosition(dprec.NewVec3(0.0, -0.18, 0.96)).
-		WithWidth(1.7).
-		WithSuspensionLength(0.16).
-		WithSpringLength(0.25).
-		WithSpringFrequency(2.9).
-		WithSpringDamping(0.8).
-		WithLeftWheelDefinition(NewWheelDefinition().WithNodeName("FLWheel")).
-		WithRightWheelDefinition(NewWheelDefinition().WithNodeName("FRWheel")).
-		WithLeftHubDefinition(NewHubDefinition().WithNodeName("FLHub")).
-		WithRightHubDefinition(NewHubDefinition().WithNodeName("FRHub")).
-		WithMaxSteeringAngle(dprec.Degrees(45)).
-		WithMaxAcceleration(145 * 1.4).
-		WithMaxBraking(250 * 1.5).
-		WithReverseRatio(0.5)
-
-	rearAxisDef := NewAxisDefinition().
-		WithPosition(dprec.NewVec3(0.0, -0.18, -1.37)).
-		WithWidth(1.7).
-		WithSuspensionLength(0.16).
-		WithSpringLength(0.25).
-		WithSpringFrequency(2.7).
-		WithSpringDamping(0.8).
-		WithLeftWheelDefinition(NewWheelDefinition().WithNodeName("BLWheel")).
-		WithRightWheelDefinition(NewWheelDefinition().WithNodeName("BRWheel")).
-		WithLeftHubDefinition(NewHubDefinition().WithNodeName("BLHub")).
-		WithRightHubDefinition(NewHubDefinition().WithNodeName("BRHub")).
-		WithMaxSteeringAngle(dprec.Degrees(0)).
-		WithMaxAcceleration(145 * 1.4).
-		WithMaxBraking(180 * 3.0).
-		WithReverseRatio(0.5)
-
-	return NewCarDefinition().
-		WithChassisDefinition(chassisDef).
-		WithAxisDefinition(frontAxisDef).
-		WithAxisDefinition(rearAxisDef)
+	def := NewCarDefinition().WithChassisDefinition(chassisDef)
+	def.params = params
+	for _, axis := range params.Axes {
+		def.WithAxisDefinition(NewAxisDefinition().
+			WithPosition(vec3(axis.Position)).
+			WithWidth(axis.Width).
+			WithSuspensionLength(axis.SuspensionLength).
+			WithSpringLength(axis.SpringLength).
+			WithSpringFrequency(axis.SpringFrequency).
+			WithSpringDamping(axis.SpringDamping).
+			WithCoiloverRelaxedLength(axis.CoiloverRelaxedLength).
+			WithAntiRollBarStiffness(axis.AntiRollBarStiffness).
+			WithLeftWheelDefinition(NewWheelDefinition().WithNodeName(axis.LeftWheelNode)).
+			WithRightWheelDefinition(NewWheelDefinition().WithNodeName(axis.RightWheelNode)).
+			WithLeftHubDefinition(NewHubDefinition().WithNodeName(axis.LeftHubNode)).
+			WithRightHubDefinition(NewHubDefinition().WithNodeName(axis.RightHubNode)).
+			WithMaxSteeringAngle(dprec.Degrees(axis.MaxSteeringAngle)).
+			WithMaxAcceleration(axis.MaxAcceleration).
+			WithMaxBraking(axis.MaxBraking).
+			WithReverseRatio(axis.ReverseRatio))
+	}
+	return def
 }
 
 func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car {
@@ -251,16 +261,27 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 	// wheels and hubs never collide with each other.
 	rejectGroup := physicsScene.NextCollisionRejectGroup()
 
+	// Center of mass, in chassis-local space (default (0,0,0) = the
+	// chassis node origin). The body origin IS the center of mass,
+	// so moving it moves the body relative to the model: the
+	// suspension anchors, the collision box and the travel range
+	// are all shifted by the same amount so the wheels stay where
+	// the model puts them. Note the visual follows the body:
+	// lowering the CoM also lowers how the body shell sits over
+	// the wheels.
+	com := vec3(d.params.Chassis.CenterOfMass)
+
 	chassisNode := info.Model.FindNode(d.chassisDef.nodeName)
-	chassisBody := physicsScene.Bodies().CreateHandle(info.Position, info.Rotation)
-	chassisBody.SetMass(260.0)
-	chassisBody.SetMomentOfInertia(physics.SymmetricMomentOfInertia(208.0))
+	chassisBody := physicsScene.Bodies().CreateHandle(
+		dprec.Vec3Sum(info.Position, dprec.QuatVec3Rotation(info.Rotation, com)),
+		info.Rotation,
+	)
+	chassisBody.SetMass(d.params.Chassis.Mass)
+	chassisBody.SetMomentOfInertia(physics.SymmetricMomentOfInertia(d.params.Chassis.Inertia))
 	chassisBody.AttachCollisionBox(physics.CollisionBox{
-		// rally-mka's box is 1.6 x 1.18 x 3.64 in full size;
-		// lacking v0.25 takes half extents.
-		Shape:                  shape3d.NewBox(dprec.NewVec3(0.0, 0.34, -0.3), shape3d.IdentityRotation(), dprec.NewVec3(0.8, 0.59, 1.82)),
-		FrictionCoefficient:    0.5,
-		RestitutionCoefficient: 0.0,
+		Shape:                  shape3d.NewBox(dprec.Vec3Diff(vec3(d.params.Chassis.CollisionBoxCenter), com), shape3d.IdentityRotation(), vec3(d.params.Chassis.CollisionBoxHalfExtents)),
+		FrictionCoefficient:    d.params.Chassis.Friction,
+		RestitutionCoefficient: d.params.Chassis.Restitution,
 		Filtering: placement3d.FilterInfo{
 			RejectGroup: rejectGroup,
 		},
@@ -280,34 +301,59 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 	for _, axisDef := range d.axesDef {
 		springOffset := dprec.NewVec3(0.0, -axisDef.springLength, 0.0)
 
-		leftWheel, leftHub := d.createWheel(scene, info, axisDef, chassisBody, rejectGroup, springOffset, 1.0, axisDef.leftWheelDef, axisDef.leftHubDef)
-		rightWheel, rightHub := d.createWheel(scene, info, axisDef, chassisBody, rejectGroup, springOffset, -1.0, axisDef.rightWheelDef, axisDef.rightHubDef)
+		leftWheel, leftHub := d.createWheel(scene, info, axisDef, chassisBody, rejectGroup, springOffset, 1.0, axisDef.leftWheelDef, axisDef.leftHubDef, com)
+		rightWheel, rightHub := d.createWheel(scene, info, axisDef, chassisBody, rejectGroup, springOffset, -1.0, axisDef.rightWheelDef, axisDef.rightHubDef, com)
+
+		// Anti-roll bar: one AccelerationSolver per wheel, coupled
+		// by the left/right suspension deflection difference.
+		// +1 is the left wheel, -1 the right wheel.
+		leftBar := NewAntiRollBarSolver(chassisBody, leftWheel.Body(), rightWheel.Body(), 1.0, axisDef.antiRollBarStiffness)
+		rightBar := NewAntiRollBarSolver(chassisBody, leftWheel.Body(), rightWheel.Body(), -1.0, axisDef.antiRollBarStiffness)
+		physicsScene.BodyAccelerators().Create(leftWheel.Body().ID(), leftBar)
+		physicsScene.BodyAccelerators().Create(rightWheel.Body().ID(), rightBar)
+
+		// Anti-roll bar, chassis side: the bar's reaction torque
+		// on the chassis mounts (the actual anti-roll action).
+		chassisBar := NewAntiRollBarChassisSolver(chassisBody, leftWheel.Body(), rightWheel.Body(), axisDef.width, axisDef.antiRollBarStiffness)
+		physicsScene.BodyAccelerators().Create(chassisBody.ID(), chassisBar)
 
 		axes = append(axes, &Axis{
-			maxSteeringAngle: axisDef.maxSteeringAngle,
-			maxAcceleration:  axisDef.maxAcceleration,
-			maxBraking:       axisDef.maxBraking,
-			reverseRatio:     axisDef.reverseRatio,
-			leftWheel:        leftWheel,
-			rightWheel:       rightWheel,
-			leftHub:          leftHub,
-			rightHub:         rightHub,
+			positionY:          axisDef.position.Y,
+			centerOfMass:       com,
+			maxSteeringAngle:   axisDef.maxSteeringAngle,
+			maxAcceleration:    axisDef.maxAcceleration,
+			maxBraking:         axisDef.maxBraking,
+			reverseRatio:       axisDef.reverseRatio,
+			leftWheel:          leftWheel,
+			rightWheel:         rightWheel,
+			leftHub:            leftHub,
+			rightHub:           rightHub,
+			antiRollBars:       [2]*AntiRollBarSolver{leftBar, rightBar},
+			antiRollBarChassis: chassisBar,
 		})
 	}
 
 	return &Car{
+		params:  d.params,
 		chassis: chassis,
 		axes:    axes,
+		// TEMP DEBUG: bodies currently touching the terrain, fed by
+		// the play screen's SubscribeSoloCollision handler.
+		contact: make(map[physics.BodyID]bool),
 	}
 }
 
-func (d *CarDefinition) createWheel(scene *game.Scene, info CarApplyInfo, axisDef *AxisDefinition, chassisBody physics.BodyHandle, rejectGroup uint32, springOffset dprec.Vec3, side float64, wheelDef *WheelDefinition, hubDef *HubDefinition) (*Wheel, *Hub) {
+func (d *CarDefinition) createWheel(scene *game.Scene, info CarApplyInfo, axisDef *AxisDefinition, chassisBody physics.BodyHandle, rejectGroup uint32, springOffset dprec.Vec3, side float64, wheelDef *WheelDefinition, hubDef *HubDefinition, com dprec.Vec3) (*Wheel, *Hub) {
 	physicsScene := scene.Physics()
 
 	wheelRelativePosition := dprec.Vec3Sum(
 		axisDef.position,
 		dprec.NewVec3(axisDef.width/2.0*side, 0.0, 0.0),
 	)
+	// The suspension anchors are body-local: with a center-of-mass
+	// offset they move by -com so the wheels stay where the model
+	// puts them.
+	anchorOffset := dprec.Vec3Diff(wheelRelativePosition, com)
 	wheelAbsolutePosition := dprec.Vec3Sum(
 		info.Position,
 		dprec.QuatVec3Rotation(info.Rotation, wheelRelativePosition),
@@ -315,12 +361,12 @@ func (d *CarDefinition) createWheel(scene *game.Scene, info CarApplyInfo, axisDe
 
 	wheelNode := info.Model.FindNode(wheelDef.nodeName)
 	wheelBody := physicsScene.Bodies().CreateHandle(wheelAbsolutePosition, info.Rotation)
-	wheelBody.SetMass(20.0)
-	wheelBody.SetMomentOfInertia(physics.SymmetricMomentOfInertia(0.9))
+	wheelBody.SetMass(d.params.Wheels.Mass)
+	wheelBody.SetMomentOfInertia(physics.SymmetricMomentOfInertia(d.params.Wheels.Inertia))
 	wheelBody.AttachCollisionSphere(physics.CollisionSphere{
-		Shape:                  shape3d.NewSphere(dprec.ZeroVec3(), 0.25),
-		FrictionCoefficient:    1.0,
-		RestitutionCoefficient: 0.0,
+		Shape:                  shape3d.NewSphere(dprec.ZeroVec3(), d.params.Wheels.Radius),
+		FrictionCoefficient:    d.params.Wheels.Friction,
+		RestitutionCoefficient: d.params.Wheels.Restitution,
 		Filtering: placement3d.FilterInfo{
 			RejectGroup: rejectGroup,
 		},
@@ -329,55 +375,64 @@ func (d *CarDefinition) createWheel(scene *game.Scene, info CarApplyInfo, axisDe
 
 	// Steering: keeps the wheel's X axis parallel to a direction on the
 	// chassis that the car system rotates with the steering angle.
+	// The range and coilover solvers are kept on the wheel so the
+	// hot reload can retune the suspension live.
 	directionSolver := physics.NewMatchAxesSolver(physics.MatchAxesSolverConfig{
 		PrimaryBodyAxis:   dprec.BasisXVec3(),
 		SecondaryBodyAxis: dprec.BasisXVec3(),
 	})
+	rangeSolver := physics.NewAxisRangeSolver(physics.AxisRangeSolverConfig{
+		PrimaryBodyAnchorOffset:   dprec.ZeroVec3(),
+		PrimaryBodyAxis:           dprec.BasisYVec3(),
+		SecondaryBodyAnchorOffset: dprec.ZeroVec3(),
+		// The travel range is measured between the body origin and
+		// the wheel centre, so it shifts by -com.Y with the offset.
+		MinDisplacement:        axisDef.position.Y - axisDef.suspensionLength - com.Y,
+		MaxDisplacement:        axisDef.position.Y - com.Y,
+		RestitutionCoefficient: 0.0,
+	})
+	coiloverSolver := physics.NewCoiloverSolver(physics.CoiloverSolverConfig{
+		PrimaryBodyAnchorOffset:   dprec.Vec3Sum(anchorOffset, springOffset),
+		SecondaryBodyAnchorOffset: dprec.ZeroVec3(),
+		Frequency:                 axisDef.springFrequency,
+		Damping:                   axisDef.springDamping,
+		// rally-mka's coilover pulls the anchors together;
+		// v0.25 needs the relaxed length spelled out.
+		RelaxedLength: axisDef.coiloverRelaxedLength,
+	})
 	physicsScene.PairConstraints().Create(chassisBody.ID(), wheelBody.ID(), physics.NewCompositePairConstraintSolver(
 		physics.NewAxisDisplacementSolver(physics.AxisDisplacementSolverConfig{
-			PrimaryBodyAnchorOffset:   wheelRelativePosition,
+			PrimaryBodyAnchorOffset:   anchorOffset,
 			PrimaryBodyAxis:           dprec.BasisXVec3(),
 			SecondaryBodyAnchorOffset: dprec.ZeroVec3(),
 			Displacement:              0.0,
 		}),
 		physics.NewAxisDisplacementSolver(physics.AxisDisplacementSolverConfig{
-			PrimaryBodyAnchorOffset:   wheelRelativePosition,
+			PrimaryBodyAnchorOffset:   anchorOffset,
 			PrimaryBodyAxis:           dprec.BasisZVec3(),
 			SecondaryBodyAnchorOffset: dprec.ZeroVec3(),
 			Displacement:              0.0,
 		}),
-		physics.NewAxisRangeSolver(physics.AxisRangeSolverConfig{
-			PrimaryBodyAnchorOffset:   dprec.ZeroVec3(),
-			PrimaryBodyAxis:           dprec.BasisYVec3(),
-			SecondaryBodyAnchorOffset: dprec.ZeroVec3(),
-			MinDisplacement:           axisDef.position.Y - axisDef.suspensionLength,
-			MaxDisplacement:           axisDef.position.Y,
-			RestitutionCoefficient:    0.0,
-		}),
-		physics.NewCoiloverSolver(physics.CoiloverSolverConfig{
-			PrimaryBodyAnchorOffset:   dprec.Vec3Sum(wheelRelativePosition, springOffset),
-			SecondaryBodyAnchorOffset: dprec.ZeroVec3(),
-			Frequency:                 axisDef.springFrequency,
-			Damping:                   axisDef.springDamping,
-			// rally-mka's coilover pulls the anchors together;
-			// v0.25 needs the relaxed length spelled out.
-			RelaxedLength: 0.0,
-		}),
+		rangeSolver,
+		coiloverSolver,
 		directionSolver,
 	))
 
 	wheel := &Wheel{
-		node:            wheelNode,
-		body:            wheelBody,
-		directionSolver: directionSolver,
+		node:             wheelNode,
+		body:             wheelBody,
+		directionSolver:  directionSolver,
+		relativePosition: wheelRelativePosition,
+		coiloverSolver:   coiloverSolver,
+		rangeSolver:      rangeSolver,
 	}
 
 	var hub *Hub
 	if hubDef != nil {
 		hubNode := info.Model.FindNode(hubDef.nodeName)
 		hubBody := physicsScene.Bodies().CreateHandle(wheelAbsolutePosition, info.Rotation)
-		hubBody.SetMass(1.0)
-		hubBody.SetMomentOfInertia(physics.SymmetricMomentOfInertia(0.01))
+		hubBody.SetMass(d.params.Hubs.Mass)
+		hubBody.SetMomentOfInertia(physics.SymmetricMomentOfInertia(d.params.Hubs.Inertia))
 		scene.BodyBindingSet().Bind(hubNode, hubBody.ID())
 
 		physicsScene.PairConstraints().Create(hubBody.ID(), wheelBody.ID(), physics.NewCompositePairConstraintSolver(
@@ -418,8 +473,89 @@ type CarApplyInfo struct {
 }
 
 type Car struct {
+	params  VehicleParams
 	chassis *Chassis
 	axes    []*Axis
+
+	// TEMP DEBUG: bodies currently touching the terrain.
+	contact map[physics.BodyID]bool
+}
+
+// TEMP DEBUG: suspension state snapshot for the two-wheel diagnosis log.
+// Displacement is the wheel position along the chassis Y axis, the same
+// quantity the range solver limits to [positionY-suspensionLength,
+// positionY] (about [-0.34, -0.18], rest about -0.29).
+type WheelSuspensionState struct {
+	Name            string
+	Displacement    float64
+	MinDisplacement float64
+	MaxDisplacement float64
+	Contact         bool
+}
+
+// TEMP DEBUG: one suspension sample.
+type SuspensionState struct {
+	Speed          float64
+	RollDegrees    float64 // >0 = leaning to the car's left
+	ChassisY       float64
+	ChassisContact bool
+	Wheels         []WheelSuspensionState // FL, FR, BL, BR
+}
+
+// NoteSoloCollision records a body/terrain contact change. Called from
+// the play screen's SubscribeSoloCollision handler.
+func (c *Car) NoteSoloCollision(bodyID physics.BodyID, started bool) {
+	if started {
+		c.contact[bodyID] = true
+	} else {
+		delete(c.contact, bodyID)
+	}
+}
+
+// SuspensionState snapshots the suspension for the TEMP debug log.
+func (c *Car) SuspensionState() SuspensionState {
+	chassisBody := c.chassis.body
+	chassisPos := chassisBody.Position()
+	chassisRot := chassisBody.Rotation()
+	up := dprec.QuatVec3Rotation(chassisRot, dprec.BasisYVec3())
+	forward := dprec.QuatVec3Rotation(chassisRot, dprec.BasisZVec3())
+	// Horizontal left direction, from the forward vector.
+	left := dprec.NewVec3(forward.Z, 0.0, -forward.X)
+	if left.Length() < 1e-6 {
+		left = dprec.BasisXVec3()
+	} else {
+		left = dprec.UnitVec3(left)
+	}
+	roll := math.Atan2(dprec.Vec3Dot(up, left), up.Y) * 180.0 / math.Pi
+
+	state := SuspensionState{
+		Speed:          c.Velocity(),
+		RollDegrees:    roll,
+		ChassisY:       chassisPos.Y,
+		ChassisContact: c.contact[chassisBody.ID()],
+	}
+	names := []string{"FL", "FR", "BL", "BR"}
+	i := 0
+	for ai, axis := range c.axes {
+		minDisp := axis.positionY
+		maxDisp := axis.positionY
+		if ai < len(c.params.Axes) {
+			minDisp = axis.positionY - c.params.Axes[ai].SuspensionLength
+			maxDisp = axis.positionY
+		}
+		for _, wheel := range []*Wheel{axis.leftWheel, axis.rightWheel} {
+			rel := dprec.Vec3Sum(wheel.body.Position(), dprec.Vec3Prod(chassisPos, -1.0))
+			state.Wheels = append(state.Wheels, WheelSuspensionState{
+				Name:            names[i],
+				Displacement:    dprec.Vec3Dot(up, rel),
+				MinDisplacement: minDisp,
+				MaxDisplacement: maxDisp,
+				Contact:         c.contact[wheel.body.ID()],
+			})
+			i++
+		}
+	}
+	return state
 }
 
 func (c *Car) Chassis() *Chassis {
@@ -430,8 +566,41 @@ func (c *Car) Axes() []*Axis {
 	return c.axes
 }
 
+// ApplyParams retunes the car live from reloaded params: masses,
+// inertias, suspension (coilover frequency/damping/relaxed length,
+// spring length via the anchor offset, suspension length via the
+// travel range) and per-axis drive/steering limits. It returns the
+// names of creation-time values that changed and need a restart
+// (node names, axle position/width, collision shapes).
+func (c *Car) ApplyParams(params VehicleParams) []string {
+	notes := params.NeedsRestart(c.params)
+	c.params = params
+
+	c.chassis.body.SetMass(params.Chassis.Mass)
+	c.chassis.body.SetMomentOfInertia(physics.SymmetricMomentOfInertia(params.Chassis.Inertia))
+	for i, axis := range c.axes {
+		if i >= len(params.Axes) {
+			break
+		}
+		axis.applyParams(params.Axes[i], params.Wheels, params.Hubs)
+	}
+	return notes
+}
+
 func (c *Car) Velocity() float64 {
 	return c.Chassis().Body().Velocity().Length()
+}
+
+// ABSStrength returns the ABS strength from the current params
+// (0 disables ABS; 1.0 is the strongest intervention). It follows
+// hot reloads because ApplyParams replaces c.params.
+func (c *Car) ABSStrength() float64 {
+	return c.params.ABSStrength
+}
+
+// WheelRadius returns the wheel radius from the current params.
+func (c *Car) WheelRadius() float64 {
+	return c.params.Wheels.Radius
 }
 
 type Chassis struct {
@@ -468,14 +637,51 @@ func (c *Chassis) StopLights() []hierarchy.NodeHandle {
 }
 
 type Axis struct {
-	maxSteeringAngle dprec.Angle
-	maxAcceleration  float64
-	maxBraking       float64
-	reverseRatio     float64
-	leftWheel        *Wheel
-	rightWheel       *Wheel
-	leftHub          *Hub
-	rightHub         *Hub
+	positionY          float64
+	centerOfMass       dprec.Vec3
+	maxSteeringAngle   dprec.Angle
+	maxAcceleration    float64
+	maxBraking         float64
+	reverseRatio       float64
+	leftWheel          *Wheel
+	rightWheel         *Wheel
+	leftHub            *Hub
+	rightHub           *Hub
+	antiRollBars       [2]*AntiRollBarSolver
+	antiRollBarChassis *AntiRollBarChassisSolver
+}
+
+func (a *Axis) applyParams(params AxisParams, wheels WheelParams, hubs HubParams) {
+	a.maxSteeringAngle = dprec.Degrees(params.MaxSteeringAngle)
+	a.maxAcceleration = params.MaxAcceleration
+	a.maxBraking = params.MaxBraking
+	a.reverseRatio = params.ReverseRatio
+	for _, wheel := range []*Wheel{a.leftWheel, a.rightWheel} {
+		wheel.body.SetMass(wheels.Mass)
+		wheel.body.SetMomentOfInertia(physics.SymmetricMomentOfInertia(wheels.Inertia))
+		wheel.coiloverSolver.
+			SetFrequency(params.SpringFrequency).
+			SetDamping(params.SpringDamping).
+			SetRelaxedLength(params.CoiloverRelaxedLength).
+			SetPrimaryBodyAnchorOffset(dprec.Vec3Sum(
+				dprec.Vec3Diff(wheel.relativePosition, a.centerOfMass),
+				dprec.NewVec3(0.0, -params.SpringLength, 0.0),
+			))
+		wheel.rangeSolver.
+			SetMinDisplacement(a.positionY - params.SuspensionLength - a.centerOfMass.Y).
+			SetMaxDisplacement(a.positionY - a.centerOfMass.Y)
+	}
+	for _, hub := range []*Hub{a.leftHub, a.rightHub} {
+		if hub == nil {
+			continue
+		}
+		hub.body.SetMass(hubs.Mass)
+		hub.body.SetMomentOfInertia(physics.SymmetricMomentOfInertia(hubs.Inertia))
+	}
+	for _, bar := range a.antiRollBars {
+		bar.SetStiffness(params.AntiRollBarStiffness)
+	}
+	a.antiRollBarChassis.SetStiffness(params.AntiRollBarStiffness)
 }
 
 func (a *Axis) MaxSteeringAngle() dprec.Angle {
@@ -511,9 +717,12 @@ func (a *Axis) RightHub() *Hub {
 }
 
 type Wheel struct {
-	node            hierarchy.NodeID
-	body            physics.BodyHandle
-	directionSolver *physics.MatchAxesSolver
+	node             hierarchy.NodeID
+	body             physics.BodyHandle
+	directionSolver  *physics.MatchAxesSolver
+	relativePosition dprec.Vec3
+	coiloverSolver   *physics.CoiloverSolver
+	rangeSolver      *physics.AxisRangeSolver
 }
 
 func (w *Wheel) Velocity() float64 {

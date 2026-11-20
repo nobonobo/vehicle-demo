@@ -1,0 +1,11 @@
+{
+  "_comment": "入力デバイスごとの設定。キーボードの反応速度（毎秒）と補助機能のオン・オフは \"keyboard\" の下。ゲーム起動中に編集すると0.5秒以内に反映される（ホットリロード）。recoverEnabled は自動カウンターステア（滑っているときにハンドルを自動で戻す補正）。steeringSpeedLimitEnabled は速度感応舵角制限（オンにすると速度が上がるほど切れる舵角が小さくなる。1/(1+0.05×速度) 倍）。",
+  "keyboard": {
+    "accelerationChangeSpeed": 2,
+    "decelerationChangeSpeed": 4,
+    "steeringChangeSpeed": 3,
+    "steeringRestoreSpeed": 6,
+    "recoverEnabled": true,
+    "steeringSpeedLimitEnabled": true
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "_comment": "カメラ視点。Cキーで views の順に切り替わる。activeView は起動時の視点。driver はドライバー視点（位置は vehicle.json の chassis.driverOrigin）、hood はボンネット視点（position はシャーシ原点からの位置 [x, y, z]（m）。前が +Z、上は +Y）、chase は後方追従視点（anchorDistance／cameraDistance／pitch（度））。各視点の fov（度）もここで設定できる。ゲーム起動中に編集すると0.5秒以内に反映される（ホットリロード）。",
+  "activeView": "chase",
+  "views": [
+    {
+      "fov": 70,
+      "kind": "driver",
+      "name": "driver"
+    },
+    {
+      "fov": 66,
+      "kind": "hood",
+      "name": "hood",
+      "position": [
+        0,
+        0.65,
+        1.3
+      ]
+    },
+    {
+      "anchorDistance": 6,
+      "cameraDistance": 8,
+      "fov": 66,
+      "kind": "chase",
+      "name": "chase",
+      "pitch": -25
+    }
+  ]
+}

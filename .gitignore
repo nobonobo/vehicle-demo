@@ -8,3 +8,4 @@
 cpu.pprof
 mem.pprof
 trace.pprof
+*.log

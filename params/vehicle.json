@@ -1,0 +1,104 @@
+{
+  "_comment": "車両特性のみ。ゲーム起動中に編集すると0.5秒以内に反映される（ホットリロード）。mass / inertia / サスペンション / 駆動・操舵 / driverOrigin は即反映。centerOfMass / nodeName / position / width / 衝突形状（collisionBox / radius / friction / restitution）を変えた場合は再起動が必要。centerOfMass はシャーシ原点からの重心位置 [x, y, z]（m）。Yを負にすると重心が下がる（見た目の車体も同じだけ下がる）。driverOrigin はドライバーの目の位置 [x, y, z]（m、シャーシ原点から。前が +Z、上は +Y）。camera は camera.json、input は input.json に分離済み。absStrength はABSの強度 0〜1（0はABSなし＝従来通り、1.0が最強でスリップ率10%で介入）。即反映。 antiRollBarStiffness はアンチロールバー（前後軸ごと、N/m。0はバーなし＝従来通り）。即反映。",
+  "absStrength": 0.5,
+  "axes": [
+    {
+      "antiRollBarStiffness": 5000.0,
+      "coiloverRelaxedLength": 0,
+      "leftHubNode": "FLHub",
+      "leftWheelNode": "FLWheel",
+      "maxAcceleration": 203,
+      "maxBraking": 375,
+      "maxSteeringAngle": 45,
+      "position": [
+        0,
+        -0.18,
+        0.96
+      ],
+      "reverseRatio": 0.5,
+      "rightHubNode": "FRHub",
+      "rightWheelNode": "FRWheel",
+      "springDamping": 0.8,
+      "springFrequency": 2.9,
+      "springLength": 0.25,
+      "suspensionLength": 0.16,
+      "width": 1.7
+    },
+    {
+      "antiRollBarStiffness": 1000.0,
+      "coiloverRelaxedLength": 0,
+      "leftHubNode": "BLHub",
+      "leftWheelNode": "BLWheel",
+      "maxAcceleration": 203,
+      "maxBraking": 540,
+      "maxSteeringAngle": 0,
+      "position": [
+        0,
+        -0.18,
+        -1.37
+      ],
+      "reverseRatio": 0.5,
+      "rightHubNode": "BRHub",
+      "rightWheelNode": "BRWheel",
+      "springDamping": 0.8,
+      "springFrequency": 2.7,
+      "springLength": 0.25,
+      "suspensionLength": 0.16,
+      "width": 1.7
+    }
+  ],
+  "chassis": {
+    "beamLightNodes": [
+      "FLBeamLight",
+      "FRBeamLight"
+    ],
+    "centerOfMass": [
+      0,
+      0,
+      0
+    ],
+    "collisionBoxCenter": [
+      0,
+      0.34,
+      -0.3
+    ],
+    "collisionBoxHalfExtents": [
+      0.8,
+      0.59,
+      1.82
+    ],
+    "driverOrigin": [
+      0.4,
+      0.7,
+      -0.1
+    ],
+    "friction": 0.5,
+    "headLightNodes": [
+      "FLLight",
+      "FRLight"
+    ],
+    "inertia": 208,
+    "mass": 260,
+    "nodeName": "Chassis",
+    "restitution": 0,
+    "stopLightNodes": [
+      "BLStopLight",
+      "BRStopLight"
+    ],
+    "tailLightNodes": [
+      "BLLight",
+      "BRLight"
+    ]
+  },
+  "hubs": {
+    "inertia": 0.01,
+    "mass": 1
+  },
+  "wheels": {
+    "friction": 1.0,
+    "inertia": 0.9,
+    "mass": 20,
+    "radius": 0.25,
+    "restitution": 0
+  }
+}

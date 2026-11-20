@@ -27,6 +27,16 @@ type CarKeyboardConfig struct {
 	DecelerationChangeSpeed float64
 	SteeringChangeSpeed     float64
 	SteeringRestoreSpeed    float64
+
+	// RecoverEnabled turns on the automatic counter-steer
+	// (recover): when the car slides sideways, the steering is
+	// trimmed back towards the direction of travel.
+	RecoverEnabled bool
+	// SteeringSpeedLimitEnabled turns the speed-sensitive steering
+	// cap back on: the steering input is limited to
+	// 1.0 / (1.0 + 0.05*speed), so full lock shrinks as speed
+	// rises. Off by default.
+	SteeringSpeedLimitEnabled bool
 }
 
 // CarSystem drives a single car from keyboard input. It is the adapted
@@ -61,6 +71,24 @@ func NewCarSystem(car *Car, keyboard CarKeyboardConfig) *CarSystem {
 // SetLightsOn toggles the head, tail and beam lights.
 func (s *CarSystem) SetLightsOn(on bool) {
 	s.lightsOn = on
+}
+
+// ApplyParams retunes the car from reloaded vehicle params. It
+// returns the names of creation-time values that changed and need a
+// restart.
+func (s *CarSystem) ApplyParams(params VehicleParams) []string {
+	return s.car.ApplyParams(params)
+}
+
+// ApplyInputParams retunes the keyboard response speeds and the
+// steering assists from reloaded input params.
+func (s *CarSystem) ApplyInputParams(params InputParams) {
+	s.keyboard.AccelerationChangeSpeed = params.Keyboard.AccelerationChangeSpeed
+	s.keyboard.DecelerationChangeSpeed = params.Keyboard.DecelerationChangeSpeed
+	s.keyboard.SteeringChangeSpeed = params.Keyboard.SteeringChangeSpeed
+	s.keyboard.SteeringRestoreSpeed = params.Keyboard.SteeringRestoreSpeed
+	s.keyboard.RecoverEnabled = params.Keyboard.RecoverEnabled
+	s.keyboard.SteeringSpeedLimitEnabled = params.Keyboard.SteeringSpeedLimitEnabled
 }
 
 func (s *CarSystem) OnKeyboardEvent(event ui.KeyboardEvent) bool {
@@ -106,7 +134,15 @@ func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
 	}
 	s.deceleration = dprec.Clamp(s.deceleration, 0.0, 1.0)
 
-	autoMaxSteeringAmount := 1.0 / (1.0 + 0.05*s.car.Velocity())
+	// The speed-sensitive steering cap (1.0 / (1.0 + 0.05*speed))
+	// is off by default: it was removed 2026-11-20 at the user's
+	// request, and input.json steeringSpeedLimitEnabled turns it
+	// back on. With the cap off, steeringInput clamps to +/-1.0
+	// at any speed.
+	maxSteeringInput := 1.0
+	if keyboard.SteeringSpeedLimitEnabled {
+		maxSteeringInput = 1.0 / (1.0 + 0.05*s.car.Velocity())
+	}
 	switch {
 	case s.keyStates[keyboard.TurnLeftKey] == s.keyStates[keyboard.TurnRightKey]:
 		if s.steeringInput > 0.0 {
@@ -123,13 +159,13 @@ func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
 		}
 	case s.keyStates[keyboard.TurnLeftKey]:
 		s.steeringInput -= elapsedSeconds * keyboard.SteeringChangeSpeed
-		if s.steeringInput < -autoMaxSteeringAmount {
-			s.steeringInput = -autoMaxSteeringAmount
+		if s.steeringInput < -maxSteeringInput {
+			s.steeringInput = -maxSteeringInput
 		}
 	case s.keyStates[keyboard.TurnRightKey]:
 		s.steeringInput += elapsedSeconds * keyboard.SteeringChangeSpeed
-		if s.steeringInput > autoMaxSteeringAmount {
-			s.steeringInput = autoMaxSteeringAmount
+		if s.steeringInput > maxSteeringInput {
+			s.steeringInput = maxSteeringInput
 		}
 	}
 
@@ -147,7 +183,7 @@ func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
 		dprec.UnitVec3(carActualDirection),
 	)
 	var recoverAngle dprec.Angle
-	if (carActualDirection.Length() > 10.0) && (recoverSin.Length() > 0.000001) {
+	if keyboard.RecoverEnabled && (carActualDirection.Length() > 10.0) && (recoverSin.Length() > 0.000001) {
 		recoverAngle = -dprec.Angle(dprec.Sign(recoverSin.Y)) * dprec.Asin(recoverSin.Length())
 		recoverAngle = dprec.Clamp(recoverAngle, -maxSteeringAngle, maxSteeringAngle)
 	}
@@ -225,13 +261,28 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 
 		// Braking
 		if s.deceleration > 0.0 {
-			// TODO: Implement ABS
+			// ABS: when a wheel's slip ratio passes the threshold
+			// for the configured strength, release its brake for
+			// this step so ground friction spins the wheel back
+			// up towards rolling speed; the next steps reapply
+			// the brake, so the braking pulses the way a real
+			// ABS does. absStrength 0 disables ABS entirely (the
+			// original behaviour); 1.0 intervenes at 10% slip.
+			absStrength := car.ABSStrength()
+			slipThreshold := 1.0 - 0.9*absStrength
+			forward := dprec.QuatVec3Rotation(
+				chassisBody.Rotation(), dprec.NewVec3(0.0, 0.0, 1.0),
+			)
+			wheelRadius := car.WheelRadius()
 
 			leftWheelVelocity := dprec.Vec3Dot(
 				leftWheelBody.AngularVelocity(),
 				leftWheelBody.Rotation().OrientationX(),
 			)
 			leftWheelAmount := axis.MaxBraking() * s.deceleration * elapsedSeconds
+			if absStrength > 0.0 && wheelSlipRatio(leftWheelVelocity, dprec.Vec3Dot(leftWheelBody.Velocity(), forward), wheelRadius) > slipThreshold {
+				leftWheelAmount = 0
+			}
 			if leftWheelVelocity < leftWheelAmount {
 				leftWheelAmount = leftWheelVelocity
 			}
@@ -245,6 +296,9 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 				rightWheelBody.Rotation().OrientationX(),
 			)
 			rightWheelAmount := axis.MaxBraking() * s.deceleration * elapsedSeconds
+			if absStrength > 0.0 && wheelSlipRatio(rightWheelVelocity, dprec.Vec3Dot(rightWheelBody.Velocity(), forward), wheelRadius) > slipThreshold {
+				rightWheelAmount = 0
+			}
 			if rightWheelVelocity < rightWheelAmount {
 				rightWheelAmount = rightWheelVelocity
 			}
@@ -254,4 +308,18 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 			))
 		}
 	}
+}
+
+// wheelSlipRatio compares a wheel's actual spin about its axle with
+// the spin pure rolling at its current forward speed would need:
+// 0 is free rolling, 1 is fully locked. It returns -1 when the car
+// is too slow (under 0.5 m/s forward) for the ratio to mean
+// anything, so ABS stays out of the way at a standstill and in
+// reverse.
+func wheelSlipRatio(spin, forwardSpeed, radius float64) float64 {
+	if forwardSpeed < 0.5 {
+		return -1
+	}
+	rollingSpin := forwardSpeed / radius
+	return (rollingSpin - spin) / rollingSpin
 }

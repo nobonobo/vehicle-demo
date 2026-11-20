@@ -1,0 +1,651 @@
+// Vehicle parameters, loaded from params/ next to the executable
+// (falling back to the working directory). The tuning is split over
+// three files, each hot-reloaded while the game is running (see the
+// play screen's reload check):
+//
+//   - vehicle.json: the car itself (chassis, wheels, hubs, axes)
+//   - camera.json: the chase camera
+//   - input.json: the input devices; the keyboard response speeds
+//     and the steering assists (recover, speed-sensitive steering
+//     cap) live under the "keyboard" key
+//
+// Hot-reloadable (applied live): masses, inertias, suspension
+// frequency/damping/relaxed length, spring length, suspension length,
+// per-axis steering/acceleration/braking/reverse, anti-roll bar
+// stiffness, ABS strength, input response speeds and the
+// recover/speed-limit toggles, and the camera. Everything else (node names, axis position
+// and width, collision shapes, center of mass) is baked in when the
+// car is built and needs a restart; NeedsRestart reports exactly
+// those.
+package car
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/mokiat/gomath/dprec"
+)
+
+const (
+	vehicleParamsFile = "vehicle.json"
+	cameraParamsFile  = "camera.json"
+	inputParamsFile   = "input.json"
+)
+
+// VehicleParams is the whole content of params/vehicle.json.
+//
+// ABSStrength is the anti-lock braking strength, 0 to 1. 0 disables
+// ABS entirely (the original behaviour: hard braking can lock the
+// wheels). 1.0 intervenes as soon as a wheel's slip ratio passes
+// 10%; lower strengths allow more slip before intervening. It
+// applies live, no restart needed.
+type VehicleParams struct {
+	Chassis     ChassisParams `json:"chassis"`
+	Wheels      WheelParams   `json:"wheels"`
+	Hubs        HubParams     `json:"hubs"`
+	Axes        []AxisParams  `json:"axes"`
+	ABSStrength float64       `json:"absStrength"`
+}
+
+// ChassisParams describes the car body. CollisionBoxCenter and
+// CollisionBoxHalfExtents are in chassis-local space (creation-time).
+// CenterOfMass is the center of mass in chassis-local space,
+// relative to the chassis node origin; (0, 0, 0) is the original
+// behaviour. The body origin IS the center of mass, so moving it
+// moves the body (and its visual) relative to the wheels: a negative
+// Y lowers the car. Creation-time: changing it needs a restart.
+// DriverOrigin is the driver's eye position in chassis-local space
+// (the driver camera view sits here); it applies live, no restart
+// needed.
+type ChassisParams struct {
+	NodeName                string     `json:"nodeName"`
+	HeadLightNodes          []string   `json:"headLightNodes"`
+	TailLightNodes          []string   `json:"tailLightNodes"`
+	BeamLightNodes          []string   `json:"beamLightNodes"`
+	StopLightNodes          []string   `json:"stopLightNodes"`
+	Mass                    float64    `json:"mass"`
+	Inertia                 float64    `json:"inertia"`
+	CenterOfMass            [3]float64 `json:"centerOfMass"`
+	DriverOrigin            [3]float64 `json:"driverOrigin"`
+	CollisionBoxCenter      [3]float64 `json:"collisionBoxCenter"`
+	CollisionBoxHalfExtents [3]float64 `json:"collisionBoxHalfExtents"`
+	Friction                float64    `json:"friction"`
+	Restitution             float64    `json:"restitution"`
+}
+
+// WheelParams describes one wheel (all four share it).
+type WheelParams struct {
+	Mass        float64 `json:"mass"`
+	Inertia     float64 `json:"inertia"`
+	Radius      float64 `json:"radius"`
+	Friction    float64 `json:"friction"`
+	Restitution float64 `json:"restitution"`
+}
+
+// HubParams describes one hub (all four share it).
+type HubParams struct {
+	Mass    float64 `json:"mass"`
+	Inertia float64 `json:"inertia"`
+}
+
+// AxisParams describes one axle (front or rear). Position is the axle
+// centre in chassis-local space; the wheels sit at +/- Width/2 on X.
+// MaxSteeringAngle is in degrees. AntiRollBarStiffness is the
+// anti-roll bar rate in N/m: the bar pushes the more-compressed
+// wheel down and pulls the less-compressed wheel up, in proportion
+// to the left/right suspension deflection difference. 0 disables
+// the bar (the original behaviour).
+type AxisParams struct {
+	Position              [3]float64 `json:"position"`
+	Width                 float64    `json:"width"`
+	SuspensionLength      float64    `json:"suspensionLength"`
+	SpringLength          float64    `json:"springLength"`
+	SpringFrequency       float64    `json:"springFrequency"`
+	SpringDamping         float64    `json:"springDamping"`
+	CoiloverRelaxedLength float64    `json:"coiloverRelaxedLength"`
+	AntiRollBarStiffness  float64    `json:"antiRollBarStiffness"`
+	MaxSteeringAngle      float64    `json:"maxSteeringAngle"`
+	MaxAcceleration       float64    `json:"maxAcceleration"`
+	MaxBraking            float64    `json:"maxBraking"`
+	ReverseRatio          float64    `json:"reverseRatio"`
+	LeftWheelNode         string     `json:"leftWheelNode"`
+	RightWheelNode        string     `json:"rightWheelNode"`
+	LeftHubNode           string     `json:"leftHubNode"`
+	RightHubNode          string     `json:"rightHubNode"`
+}
+
+// InputParams is the whole content of params/input.json. Everything
+// keyboard-related lives under the "keyboard" key, so other input
+// devices can get their own section later.
+type InputParams struct {
+	Keyboard KeyboardParams `json:"keyboard"`
+}
+
+// KeyboardParams are the keyboard response speeds (per second) and
+// the steering assists. RecoverEnabled turns on the automatic
+// counter-steer (recover): when the car slides sideways, the
+// steering is trimmed back towards the direction of travel.
+// SteeringSpeedLimitEnabled turns the speed-sensitive steering cap
+// back on: the steering input is limited to 1.0 / (1.0 + 0.05*speed),
+// so full lock shrinks as speed rises. Both apply live, no restart
+// needed.
+type KeyboardParams struct {
+	AccelerationChangeSpeed   float64 `json:"accelerationChangeSpeed"`
+	DecelerationChangeSpeed   float64 `json:"decelerationChangeSpeed"`
+	SteeringChangeSpeed       float64 `json:"steeringChangeSpeed"`
+	SteeringRestoreSpeed      float64 `json:"steeringRestoreSpeed"`
+	RecoverEnabled            bool    `json:"recoverEnabled"`
+	SteeringSpeedLimitEnabled bool    `json:"steeringSpeedLimitEnabled"`
+}
+
+// CameraViewKind selects how a camera view is positioned.
+type CameraViewKind string
+
+const (
+	// CameraViewKindDriver puts the camera at the driver's eye
+	// (vehicle.json chassis.driverOrigin) and looks forward along
+	// the car.
+	CameraViewKindDriver CameraViewKind = "driver"
+	// CameraViewKindHood puts the camera on the bonnet at the
+	// configured chassis-local position and looks forward along
+	// the car.
+	CameraViewKindHood CameraViewKind = "hood"
+	// CameraViewKindChase is the rear follow camera: it trails the
+	// car from a fixed world direction at cameraDistance, looking
+	// at a point anchorDistance ahead of the car.
+	CameraViewKindChase CameraViewKind = "chase"
+)
+
+// CameraViewParams is one entry of CameraParams.Views. Only the
+// fields its kind uses matter: driver uses FoV (its position comes
+// from vehicle.json), hood uses FoV and Position, chase uses FoV,
+// AnchorDistance, CameraDistance and Pitch.
+type CameraViewParams struct {
+	Name           string         `json:"name"`
+	Kind           CameraViewKind `json:"kind"`
+	FoV            float64        `json:"fov"`
+	Position       [3]float64     `json:"position"`
+	AnchorDistance float64        `json:"anchorDistance"`
+	CameraDistance float64        `json:"cameraDistance"`
+	Pitch          float64        `json:"pitch"`
+}
+
+// CameraParams is the whole content of params/camera.json. Views are
+// cycled with the C key in the order listed here; ActiveView names
+// the view used at startup.
+type CameraParams struct {
+	ActiveView string             `json:"activeView"`
+	Views      []CameraViewParams `json:"views"`
+}
+
+// DefaultVehicleParams returns the rally-mka values the car was
+// originally built with.
+func DefaultVehicleParams() VehicleParams {
+	return VehicleParams{
+		Chassis: ChassisParams{
+			NodeName:       "Chassis",
+			HeadLightNodes: []string{"FLLight", "FRLight"},
+			TailLightNodes: []string{"BLLight", "BRLight"},
+			BeamLightNodes: []string{"FLBeamLight", "FRBeamLight"},
+			StopLightNodes: []string{"BLStopLight", "BRStopLight"},
+			Mass:           260.0,
+			Inertia:        208.0,
+			CenterOfMass:   [3]float64{0.0, 0.0, 0.0},
+			DriverOrigin:   [3]float64{0.0, 0.7, 0.0},
+			// rally-mka's box is 1.6 x 1.18 x 3.64 in full size;
+			// lacking v0.25 takes half extents.
+			CollisionBoxCenter:      [3]float64{0.0, 0.34, -0.3},
+			CollisionBoxHalfExtents: [3]float64{0.8, 0.59, 1.82},
+			Friction:                0.5,
+			Restitution:             0.0,
+		},
+		Wheels: WheelParams{
+			Mass:        20.0,
+			Inertia:     0.9,
+			Radius:      0.25,
+			Friction:    1.0,
+			Restitution: 0.0,
+		},
+		Hubs: HubParams{
+			Mass:    1.0,
+			Inertia: 0.01,
+		},
+		Axes: []AxisParams{
+			{
+				Position:              [3]float64{0.0, -0.18, 0.96},
+				Width:                 1.7,
+				SuspensionLength:      0.16,
+				SpringLength:          0.25,
+				SpringFrequency:       2.9,
+				SpringDamping:         0.8,
+				CoiloverRelaxedLength: 0.0,
+				AntiRollBarStiffness:  0.0,
+				MaxSteeringAngle:      45.0,
+				MaxAcceleration:       145 * 1.4,
+				MaxBraking:            250 * 1.5,
+				ReverseRatio:          0.5,
+				LeftWheelNode:         "FLWheel",
+				RightWheelNode:        "FRWheel",
+				LeftHubNode:           "FLHub",
+				RightHubNode:          "FRHub",
+			},
+			{
+				Position:              [3]float64{0.0, -0.18, -1.37},
+				Width:                 1.7,
+				SuspensionLength:      0.16,
+				SpringLength:          0.25,
+				SpringFrequency:       2.7,
+				SpringDamping:         0.8,
+				CoiloverRelaxedLength: 0.0,
+				AntiRollBarStiffness:  0.0,
+				MaxSteeringAngle:      0.0,
+				MaxAcceleration:       145 * 1.4,
+				MaxBraking:            180 * 3.0,
+				ReverseRatio:          0.5,
+				LeftWheelNode:         "BLWheel",
+				RightWheelNode:        "BRWheel",
+				LeftHubNode:           "BLHub",
+				RightHubNode:          "BRHub",
+			},
+		},
+		ABSStrength: 0.0,
+	}
+}
+
+// DefaultCameraParams returns the three camera views the game
+// originally shipped with (chase first at startup).
+func DefaultCameraParams() CameraParams {
+	return CameraParams{
+		ActiveView: "chase",
+		Views: []CameraViewParams{
+			{
+				Name: "driver",
+				Kind: CameraViewKindDriver,
+				FoV:  70.0,
+			},
+			{
+				Name:     "hood",
+				Kind:     CameraViewKindHood,
+				FoV:      66.0,
+				Position: [3]float64{0.0, 0.65, 1.3},
+			},
+			{
+				Name:           "chase",
+				Kind:           CameraViewKindChase,
+				FoV:            66.0,
+				AnchorDistance: 6.0,
+				CameraDistance: 15.0,
+				Pitch:          -35.0,
+			},
+		},
+	}
+}
+
+// DefaultInputParams returns the keyboard response speeds the game
+// originally shipped with, with the automatic counter-steer on and
+// the speed-sensitive steering cap off (the cap was removed
+// 2026-11-20 at the user's request).
+func DefaultInputParams() InputParams {
+	return InputParams{
+		Keyboard: KeyboardParams{
+			AccelerationChangeSpeed:   2.0,
+			DecelerationChangeSpeed:   4.0,
+			SteeringChangeSpeed:       3.0,
+			SteeringRestoreSpeed:      6.0,
+			RecoverEnabled:            true,
+			SteeringSpeedLimitEnabled: false,
+		},
+	}
+}
+
+// Validate rejects values the physics setup cannot use.
+func (p VehicleParams) Validate() error {
+	if p.Chassis.Mass <= 0 {
+		return fmt.Errorf("chassis.mass must be positive, got %v", p.Chassis.Mass)
+	}
+	if p.Chassis.Inertia <= 0 {
+		return fmt.Errorf("chassis.inertia must be positive, got %v", p.Chassis.Inertia)
+	}
+	for i, v := range p.Chassis.CenterOfMass {
+		if v < -1.0 || v > 1.0 {
+			return fmt.Errorf("chassis.centerOfMass[%d] must be between -1 and 1, got %v", i, v)
+		}
+	}
+	for i, v := range p.Chassis.DriverOrigin {
+		if v < -2.0 || v > 2.0 {
+			return fmt.Errorf("chassis.driverOrigin[%d] must be between -2 and 2, got %v", i, v)
+		}
+	}
+	if p.Wheels.Mass <= 0 {
+		return fmt.Errorf("wheels.mass must be positive, got %v", p.Wheels.Mass)
+	}
+	if p.Wheels.Inertia <= 0 {
+		return fmt.Errorf("wheels.inertia must be positive, got %v", p.Wheels.Inertia)
+	}
+	if p.Wheels.Radius <= 0 {
+		return fmt.Errorf("wheels.radius must be positive, got %v", p.Wheels.Radius)
+	}
+	if p.Hubs.Mass <= 0 {
+		return fmt.Errorf("hubs.mass must be positive, got %v", p.Hubs.Mass)
+	}
+	if p.Hubs.Inertia <= 0 {
+		return fmt.Errorf("hubs.inertia must be positive, got %v", p.Hubs.Inertia)
+	}
+	if p.ABSStrength < 0 || p.ABSStrength > 1 {
+		return fmt.Errorf("absStrength must be between 0 and 1, got %v", p.ABSStrength)
+	}
+	if len(p.Axes) != 2 {
+		return fmt.Errorf("axes must have exactly 2 entries (front, rear), got %d", len(p.Axes))
+	}
+	for i, axis := range p.Axes {
+		if axis.Width <= 0 {
+			return fmt.Errorf("axes[%d].width must be positive, got %v", i, axis.Width)
+		}
+		if axis.SuspensionLength < 0 {
+			return fmt.Errorf("axes[%d].suspensionLength must not be negative, got %v", i, axis.SuspensionLength)
+		}
+		if axis.SpringLength < 0 {
+			return fmt.Errorf("axes[%d].springLength must not be negative, got %v", i, axis.SpringLength)
+		}
+		if axis.SpringFrequency <= 0 {
+			return fmt.Errorf("axes[%d].springFrequency must be positive, got %v", i, axis.SpringFrequency)
+		}
+		if axis.SpringDamping < 0 {
+			return fmt.Errorf("axes[%d].springDamping must not be negative, got %v", i, axis.SpringDamping)
+		}
+		if axis.AntiRollBarStiffness < 0 {
+			return fmt.Errorf("axes[%d].antiRollBarStiffness must not be negative, got %v", i, axis.AntiRollBarStiffness)
+		}
+		if axis.MaxAcceleration < 0 {
+			return fmt.Errorf("axes[%d].maxAcceleration must not be negative, got %v", i, axis.MaxAcceleration)
+		}
+		if axis.MaxBraking < 0 {
+			return fmt.Errorf("axes[%d].maxBraking must not be negative, got %v", i, axis.MaxBraking)
+		}
+		if axis.ReverseRatio < 0 || axis.ReverseRatio > 1 {
+			return fmt.Errorf("axes[%d].reverseRatio must be between 0 and 1, got %v", i, axis.ReverseRatio)
+		}
+	}
+	return nil
+}
+
+// Validate rejects camera values the views cannot use.
+func (p CameraParams) Validate() error {
+	if len(p.Views) == 0 {
+		return fmt.Errorf("views must have at least 1 entry")
+	}
+	seen := make(map[string]struct{})
+	for i, view := range p.Views {
+		if view.Name == "" {
+			return fmt.Errorf("views[%d].name must not be empty", i)
+		}
+		if _, ok := seen[view.Name]; ok {
+			return fmt.Errorf("views[%d].name %q is duplicated", i, view.Name)
+		}
+		seen[view.Name] = struct{}{}
+		if view.FoV <= 0 || view.FoV >= 180 {
+			return fmt.Errorf("views[%d].fov must be between 0 and 180, got %v", i, view.FoV)
+		}
+		switch view.Kind {
+		case CameraViewKindDriver:
+		case CameraViewKindHood:
+			for j, v := range view.Position {
+				if v < -2.0 || v > 2.0 {
+					return fmt.Errorf("views[%d].position[%d] must be between -2 and 2, got %v", i, j, v)
+				}
+			}
+		case CameraViewKindChase:
+			if view.AnchorDistance <= 0 {
+				return fmt.Errorf("views[%d].anchorDistance must be positive, got %v", i, view.AnchorDistance)
+			}
+			if view.CameraDistance <= 0 {
+				return fmt.Errorf("views[%d].cameraDistance must be positive, got %v", i, view.CameraDistance)
+			}
+		default:
+			return fmt.Errorf("views[%d].kind must be driver, hood or chase, got %q", i, view.Kind)
+		}
+	}
+	if p.ActiveView != "" {
+		if _, ok := seen[p.ActiveView]; !ok {
+			return fmt.Errorf("activeView %q does not match any view name", p.ActiveView)
+		}
+	}
+	return nil
+}
+
+// Validate rejects input values the keyboard handling cannot use.
+func (p InputParams) Validate() error {
+	return p.Keyboard.Validate()
+}
+
+// Validate rejects keyboard values the keyboard handling cannot use.
+func (p KeyboardParams) Validate() error {
+	if p.AccelerationChangeSpeed < 0 {
+		return fmt.Errorf("accelerationChangeSpeed must not be negative, got %v", p.AccelerationChangeSpeed)
+	}
+	if p.DecelerationChangeSpeed < 0 {
+		return fmt.Errorf("decelerationChangeSpeed must not be negative, got %v", p.DecelerationChangeSpeed)
+	}
+	if p.SteeringChangeSpeed < 0 {
+		return fmt.Errorf("steeringChangeSpeed must not be negative, got %v", p.SteeringChangeSpeed)
+	}
+	if p.SteeringRestoreSpeed < 0 {
+		return fmt.Errorf("steeringRestoreSpeed must not be negative, got %v", p.SteeringRestoreSpeed)
+	}
+	return nil
+}
+
+// NeedsRestart compares against the params the car was built with and
+// lists the creation-time values that changed (live values are not
+// listed: they apply on reload).
+func (p VehicleParams) NeedsRestart(built VehicleParams) []string {
+	var notes []string
+	if p.Chassis.NodeName != built.Chassis.NodeName {
+		notes = append(notes, "chassis.nodeName")
+	}
+	if !equalStrings(p.Chassis.HeadLightNodes, built.Chassis.HeadLightNodes) ||
+		!equalStrings(p.Chassis.TailLightNodes, built.Chassis.TailLightNodes) ||
+		!equalStrings(p.Chassis.BeamLightNodes, built.Chassis.BeamLightNodes) ||
+		!equalStrings(p.Chassis.StopLightNodes, built.Chassis.StopLightNodes) {
+		notes = append(notes, "chassis light node names")
+	}
+	if p.Chassis.CenterOfMass != built.Chassis.CenterOfMass {
+		notes = append(notes, "chassis.centerOfMass")
+	}
+	if p.Chassis.CollisionBoxCenter != built.Chassis.CollisionBoxCenter {
+		notes = append(notes, "chassis.collisionBoxCenter")
+	}
+	if p.Chassis.CollisionBoxHalfExtents != built.Chassis.CollisionBoxHalfExtents {
+		notes = append(notes, "chassis.collisionBoxHalfExtents")
+	}
+	if p.Chassis.Friction != built.Chassis.Friction {
+		notes = append(notes, "chassis.friction")
+	}
+	if p.Chassis.Restitution != built.Chassis.Restitution {
+		notes = append(notes, "chassis.restitution")
+	}
+	if p.Wheels.Radius != built.Wheels.Radius {
+		notes = append(notes, "wheels.radius")
+	}
+	if p.Wheels.Friction != built.Wheels.Friction {
+		notes = append(notes, "wheels.friction")
+	}
+	if p.Wheels.Restitution != built.Wheels.Restitution {
+		notes = append(notes, "wheels.restitution")
+	}
+	for i := range p.Axes {
+		if i >= len(built.Axes) {
+			break
+		}
+		if p.Axes[i].Position != built.Axes[i].Position {
+			notes = append(notes, fmt.Sprintf("axes[%d].position", i))
+		}
+		if p.Axes[i].Width != built.Axes[i].Width {
+			notes = append(notes, fmt.Sprintf("axes[%d].width", i))
+		}
+		if p.Axes[i].LeftWheelNode != built.Axes[i].LeftWheelNode ||
+			p.Axes[i].RightWheelNode != built.Axes[i].RightWheelNode ||
+			p.Axes[i].LeftHubNode != built.Axes[i].LeftHubNode ||
+			p.Axes[i].RightHubNode != built.Axes[i].RightHubNode {
+			notes = append(notes, fmt.Sprintf("axes[%d] node names", i))
+		}
+	}
+	return notes
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// loadParams reads, unmarshals and validates one params file.
+// Missing fields keep the defaults, so a file that predates a new
+// option (or one the user deleted a line from) still behaves like
+// the defaults for that option.
+func loadParams[T any](path string, def T, validate func(T) error) (T, error) {
+	params := def
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return params, err
+	}
+	if err := json.Unmarshal(data, &params); err != nil {
+		return params, fmt.Errorf("invalid JSON in %s: %w", path, err)
+	}
+	if err := validate(params); err != nil {
+		return params, fmt.Errorf("invalid params in %s: %w", path, err)
+	}
+	return params, nil
+}
+
+// saveParams writes params as indented JSON, creating the parent
+// directory as needed.
+func saveParams[T any](path string, params T) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(params, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+// LoadVehicleParams reads and validates params/vehicle.json.
+func LoadVehicleParams(path string) (VehicleParams, error) {
+	return loadParams(path, DefaultVehicleParams(), VehicleParams.Validate)
+}
+
+// LoadCameraParams reads and validates params/camera.json.
+func LoadCameraParams(path string) (CameraParams, error) {
+	return loadParams(path, DefaultCameraParams(), CameraParams.Validate)
+}
+
+// LoadInputParams reads and validates params/input.json.
+func LoadInputParams(path string) (InputParams, error) {
+	return loadParams(path, DefaultInputParams(), InputParams.Validate)
+}
+
+// SaveVehicleParams writes params/vehicle.json.
+func SaveVehicleParams(path string, params VehicleParams) error {
+	return saveParams(path, params)
+}
+
+// SaveCameraParams writes params/camera.json.
+func SaveCameraParams(path string, params CameraParams) error {
+	return saveParams(path, params)
+}
+
+// SaveInputParams writes params/input.json.
+func SaveInputParams(path string, params InputParams) error {
+	return saveParams(path, params)
+}
+
+// resolveParamsFile finds params/<name>, first next to the
+// executable, then in the working directory.
+func resolveParamsFile(name string) (string, bool) {
+	if exe, err := os.Executable(); err == nil {
+		path := filepath.Join(filepath.Dir(exe), "params", name)
+		if _, err := os.Stat(path); err == nil {
+			return path, true
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		path := filepath.Join(cwd, "params", name)
+		if _, err := os.Stat(path); err == nil {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+// defaultParamsFile is where a missing params file is created:
+// next to the executable.
+func defaultParamsFile(name string) string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "params", name)
+	}
+	return filepath.Join("params", name)
+}
+
+// loadParamsOrDefault loads a params file when it exists and is
+// valid. A missing file is created next to the executable with the
+// default values; an invalid file falls back to the defaults (the
+// file is left alone so the user can fix it) and keeps its path so a
+// later fix is picked up by the hot reload.
+func loadParamsOrDefault[T any](name string, def T, load func(string) (T, error), save func(string, T) error, label string) (T, string) {
+	if path, ok := resolveParamsFile(name); ok {
+		params, err := load(path)
+		if err == nil {
+			slog.Info(label+" loaded", "path", path)
+			return params, path
+		}
+		slog.Warn(label+" invalid, using defaults", "path", path, "error", err)
+		return def, path
+	}
+	path := defaultParamsFile(name)
+	if err := save(path, def); err == nil {
+		slog.Info(label+" file created with defaults", "path", path)
+		return def, path
+	} else {
+		slog.Warn("could not write default "+label, "path", path, "error", err)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		alt := filepath.Join(cwd, "params", name)
+		if err := save(alt, def); err == nil {
+			return def, alt
+		}
+	}
+	return def, path
+}
+
+// LoadVehicleParamsOrDefault loads params/vehicle.json, creating it
+// with the defaults when it is missing.
+func LoadVehicleParamsOrDefault() (VehicleParams, string) {
+	return loadParamsOrDefault(vehicleParamsFile, DefaultVehicleParams(), LoadVehicleParams, SaveVehicleParams, "vehicle params")
+}
+
+// LoadCameraParamsOrDefault loads params/camera.json, creating it
+// with the defaults when it is missing.
+func LoadCameraParamsOrDefault() (CameraParams, string) {
+	return loadParamsOrDefault(cameraParamsFile, DefaultCameraParams(), LoadCameraParams, SaveCameraParams, "camera params")
+}
+
+// LoadInputParamsOrDefault loads params/input.json, creating it with
+// the defaults when it is missing.
+func LoadInputParamsOrDefault() (InputParams, string) {
+	return loadParamsOrDefault(inputParamsFile, DefaultInputParams(), LoadInputParams, SaveInputParams, "input params")
+}
+
+func vec3(v [3]float64) dprec.Vec3 {
+	return dprec.NewVec3(v[0], v[1], v[2])
+}
