@@ -58,6 +58,7 @@ type PlayScene struct {
 	Car              *car.Car
 	CameraController *car.CameraController
 	SkidMarkSystem   *car.SkidMarkSystem
+	SmokeSystem      *car.SmokeSystem
 	StartPosition    dprec.Vec3
 	StartRotation    dprec.Quat
 

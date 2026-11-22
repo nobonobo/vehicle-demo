@@ -48,6 +48,7 @@ type playScreenComponent struct {
 	car              *car.Car
 	cameraController *car.CameraController
 	skidMarkSystem   *car.SkidMarkSystem
+	smokeSystem      *car.SmokeSystem
 
 	// Escape menu: while open, the scene is frozen (time stands
 	// still) and the menu offers Resume, Restart and Home.
@@ -160,6 +161,7 @@ func (c *playScreenComponent) bindPlayScene() {
 	c.car = scene.Car
 	c.cameraController = scene.CameraController
 	c.skidMarkSystem = scene.SkidMarkSystem
+	c.smokeSystem = scene.SmokeSystem
 	c.vehicleStartPosition = scene.StartPosition
 	c.vehicleStartRotation = scene.StartRotation
 	scene.Session = c
@@ -204,6 +206,9 @@ func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	if c.skidMarkSystem != nil {
 		c.skidMarkSystem.Update(elapsedSeconds)
 	}
+	if c.smokeSystem != nil {
+		c.smokeSystem.Update(elapsedSeconds)
+	}
 	c.maybeReloadParams(elapsedSeconds)
 	c.maybeLogSuspension(elapsedSeconds)
 	c.maybeLogInput(elapsedSeconds)
@@ -220,6 +225,9 @@ func (c *playScreenComponent) restart() {
 	c.cameraController.Reset()
 	if c.skidMarkSystem != nil {
 		c.skidMarkSystem.Reset()
+	}
+	if c.smokeSystem != nil {
+		c.smokeSystem.Reset()
 	}
 	c.suspensionLogAccum = 0
 	c.suspensionLogTime = 0
@@ -525,12 +533,21 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 		skidMarkSystem = car.NewSkidMarkSystem(scene, sceneData.SkidMark, vehicle)
 	}
 
+	// Tire smoke: a pool of translucent puffs, emitted where the
+	// wheels slip. Created with the scene, like the skid marks,
+	// so the puff nodes survive Home -> Play re-entries.
+	var smokeSystem *car.SmokeSystem
+	if sceneData.Smoke != nil {
+		smokeSystem = car.NewSmokeSystem(scene, sceneData.Smoke, vehicle)
+	}
+
 	playScene := &model.PlayScene{
 		Scene:             scene,
 		CarSystem:         carSystem,
 		Car:               vehicle,
 		CameraController:  cameraController,
 		SkidMarkSystem:    skidMarkSystem,
+		SmokeSystem:       smokeSystem,
 		StartPosition:     vehiclePosition,
 		StartRotation:     vehicleRotation,
 		VehicleParamsPath: vehiclePath,

@@ -54,3 +54,5 @@ require (
 )
 
 tool github.com/google/go-licenses/v2
+
+replace github.com/mokiat/lacking => C:\Users\nobo\Dropbox\Projects\Lacking\lacking-fork
