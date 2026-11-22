@@ -302,7 +302,7 @@ func (b gamepadBinding) uiButton() ui.GamepadButton {
 // gamepadLayout is a GamepadLayout with every binding parsed and
 // ready to resolve against a connected gamepad.
 type gamepadLayout struct {
-	left, right, throttle, brake, shiftUp, shiftDown, camera, recover, menu gamepadBinding
+	left, right, throttle, brake, shiftUp, shiftDown, camera, recover, menu, action gamepadBinding
 }
 
 // resolve parses every binding of the layout; an empty or
@@ -318,5 +318,17 @@ func (l GamepadLayout) resolve() gamepadLayout {
 		camera:    parseGamepadBindingOrEmpty(l.Camera),
 		recover:   parseGamepadBindingOrEmpty(l.Recover),
 		menu:      parseGamepadBindingOrEmpty(l.Menu),
+		action:    parseGamepadBindingOrEmpty(l.Action),
 	}
+}
+
+// GamepadActionButton resolves the layout's "action" binding (the
+// menu confirm button) to the gamepad index it applies to (-1 =
+// any gamepad) and the ui button it maps to, so screens without a
+// car system (Home, Licenses) can still honour the binding from
+// input.json. An unbound or axis binding returns
+// ui.GamepadButtonNone.
+func GamepadActionButton(layout GamepadLayout) (int, ui.GamepadButton) {
+	b := parseGamepadBindingOrEmpty(layout.Action)
+	return b.index, b.uiButton()
 }

@@ -4,6 +4,7 @@
     "deadzone": 0.08,
     "enabled": true,
     "layout": {
+      "action": "*:button0:bool",
       "brake": "*:button6:+",
       "camera": "*:button11:bool",
       "left": "*:axis0:-",

@@ -101,6 +101,7 @@
     "inertia": 0.9,
     "mass": 20,
     "radius": 0.25,
-    "restitution": 0
+    "restitution": 0,
+    "roadLoadStiffness": 60
   }
 }

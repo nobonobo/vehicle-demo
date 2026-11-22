@@ -7,6 +7,7 @@ import (
 	"github.com/mokiat/lacking/ui/layout"
 	"github.com/mokiat/lacking/ui/std"
 
+	"example.com/nobo/vehicle-demo/internal/game/car"
 	"example.com/nobo/vehicle-demo/internal/ui/model"
 	"example.com/nobo/vehicle-demo/internal/ui/widget"
 	"example.com/nobo/vehicle-demo/resources"
@@ -22,19 +23,46 @@ type licensesScreenComponent struct {
 	co.BaseComponent
 
 	appModel *model.ApplicationModel
+
+	// The gamepad action binding (input.json layout.action), so
+	// the Back button can be confirmed with the gamepad, like the
+	// other menus. The keyboard uses Enter / Escape.
+	actionIndex  int
+	actionButton ui.GamepadButton
 }
+
+var _ ui.ElementKeyboardHandler = (*licensesScreenComponent)(nil)
+var _ ui.ElementGamepadHandler = (*licensesScreenComponent)(nil)
 
 func (c *licensesScreenComponent) OnCreate() {
 	componentData := co.GetData[LicensesScreenData](c.Properties())
 	c.appModel = componentData.AppModel
+
+	inputParams, _ := car.LoadInputParamsOrDefault()
+	c.actionIndex, c.actionButton = car.GamepadActionButton(inputParams.Gamepad.Layout)
 }
 
 func (c *licensesScreenComponent) Render() co.Instance {
-	return co.New(std.Container, func() {
-		co.WithData(std.ContainerData{
-			BackgroundColor: opt.V(ui.Black()),
-			Layout:          layout.Anchor(),
+	return co.New(std.Element, func() {
+		co.WithData(std.ElementData{
+			Essence:       c,
+			CanAutoFocus:  opt.V(true),
+			CreateFocused: true,
+			Layout:        layout.Anchor(),
 		})
+
+		co.WithChild("background", co.New(std.Container, func() {
+			co.WithLayoutData(layout.Data{
+				Top:    opt.V(0),
+				Bottom: opt.V(0),
+				Left:   opt.V(0),
+				Right:  opt.V(0),
+			})
+			co.WithData(std.ContainerData{
+				BackgroundColor: opt.V(ui.Black()),
+				Layout:          layout.Anchor(),
+			})
+		}))
 
 		co.WithChild("menu-pane", co.New(std.Container, func() {
 			co.WithLayoutData(layout.Data{
@@ -54,7 +82,8 @@ func (c *licensesScreenComponent) Render() co.Instance {
 					Bottom:           opt.V(100),
 				})
 				co.WithData(widget.ButtonData{
-					Text: "Back",
+					Text:     "Back",
+					Selected: true,
 				})
 				co.WithCallbackData(widget.ButtonCallbackData{
 					OnClick: c.onBackClicked,
@@ -147,4 +176,29 @@ func (c *licensesScreenComponent) Render() co.Instance {
 
 func (c *licensesScreenComponent) onBackClicked() {
 	c.appModel.SetActiveView(model.ViewNameHome)
+}
+
+// OnKeyboardEvent confirms the (single) Back button with Enter,
+// and also accepts Escape, like clicking Back.
+func (c *licensesScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.KeyboardEvent) bool {
+	if event.Action != ui.KeyboardActionDown {
+		return false
+	}
+	if event.Code == ui.KeyCodeEnter || event.Code == ui.KeyCodeEscape {
+		c.onBackClicked()
+		return true
+	}
+	return false
+}
+
+// OnGamepadEvent confirms the Back button with the gamepad
+// action binding from input.json.
+func (c *licensesScreenComponent) OnGamepadEvent(element *ui.Element, event ui.GamepadEvent) bool {
+	if event.Action == ui.GamepadActionButtonDown &&
+		c.actionButton != ui.GamepadButtonNone && event.Button == c.actionButton &&
+		(c.actionIndex < 0 || c.actionIndex == event.Index) {
+		c.onBackClicked()
+		return true
+	}
+	return false
 }

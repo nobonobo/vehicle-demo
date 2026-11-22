@@ -12,6 +12,7 @@ import (
 	"github.com/mokiat/lacking/ui/layout"
 	"github.com/mokiat/lacking/ui/std"
 
+	"example.com/nobo/vehicle-demo/internal/game/car"
 	"example.com/nobo/vehicle-demo/internal/game/data"
 	"example.com/nobo/vehicle-demo/internal/ui/global"
 	"example.com/nobo/vehicle-demo/internal/ui/model"
@@ -39,7 +40,18 @@ type homeScreenComponent struct {
 	loadingModel *model.LoadingModel
 	homeModel    *model.HomeModel
 	playModel    *model.PlayModel
+
+	// Menu navigation (keyboard arrows / gamepad D-pad and
+	// sticks move the selection, Enter / the gamepad action
+	// binding confirms it). The action binding is resolved from
+	// input.json, like on the play screen.
+	nav          menuNavigator
+	actionIndex  int
+	actionButton ui.GamepadButton
 }
+
+var _ ui.ElementKeyboardHandler = (*homeScreenComponent)(nil)
+var _ ui.ElementGamepadHandler = (*homeScreenComponent)(nil)
 
 func (c *homeScreenComponent) OnCreate() {
 	globalState := co.TypedValue[global.State](c.Scope())
@@ -52,6 +64,10 @@ func (c *homeScreenComponent) OnCreate() {
 	c.loadingModel = componentData.LoadingModel
 	c.homeModel = componentData.HomeModel
 	c.playModel = componentData.PlayModel
+
+	c.nav = newMenuNavigator(3)
+	inputParams, _ := car.LoadInputParamsOrDefault()
+	c.actionIndex, c.actionButton = car.GamepadActionButton(inputParams.Gamepad.Layout)
 
 	homeScene := c.homeModel.Scene()
 	if homeScene == nil {
@@ -69,7 +85,10 @@ func (c *homeScreenComponent) OnDelete() {
 func (c *homeScreenComponent) Render() co.Instance {
 	return co.New(std.Element, func() {
 		co.WithData(std.ElementData{
-			Layout: layout.Anchor(),
+			Essence:       c,
+			CanAutoFocus:  opt.V(true),
+			CreateFocused: true,
+			Layout:        layout.Anchor(),
 		})
 
 		co.WithChild("pane", co.New(std.Container, func() {
@@ -98,7 +117,8 @@ func (c *homeScreenComponent) Render() co.Instance {
 
 				co.WithChild("play-button", co.New(widget.Button, func() {
 					co.WithData(widget.ButtonData{
-						Text: "Play",
+						Text:     "Play",
+						Selected: c.nav.Selected() == 0,
 					})
 					co.WithCallbackData(widget.ButtonCallbackData{
 						OnClick: c.onPlayClicked,
@@ -107,7 +127,8 @@ func (c *homeScreenComponent) Render() co.Instance {
 
 				co.WithChild("licenses-button", co.New(widget.Button, func() {
 					co.WithData(widget.ButtonData{
-						Text: "Licenses",
+						Text:     "Licenses",
+						Selected: c.nav.Selected() == 1,
 					})
 					co.WithCallbackData(widget.ButtonCallbackData{
 						OnClick: c.onLicensesClicked,
@@ -116,7 +137,8 @@ func (c *homeScreenComponent) Render() co.Instance {
 
 				co.WithChild("exit-button", co.New(widget.Button, func() {
 					co.WithData(widget.ButtonData{
-						Text: "Exit",
+						Text:     "Exit",
+						Selected: c.nav.Selected() == 2,
 					})
 					co.WithCallbackData(widget.ButtonCallbackData{
 						OnClick: c.onExitClicked,
@@ -170,6 +192,54 @@ func (c *homeScreenComponent) createCamera(scene *graphics.Scene) *graphics.Came
 	result.SetAutoExposureSpeed(0.1)
 	result.SetCascadeDistances([]float32{32.0})
 	return result
+}
+
+// activateMenuItem runs the menu item that is currently selected
+// through menu navigation, exactly like clicking it.
+func (c *homeScreenComponent) activateMenuItem() {
+	switch c.nav.Selected() {
+	case 0:
+		c.onPlayClicked()
+	case 1:
+		c.onLicensesClicked()
+	case 2:
+		c.onExitClicked()
+	}
+}
+
+func (c *homeScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.KeyboardEvent) bool {
+	delta, action, handled := c.nav.HandleKey(event)
+	if !handled {
+		return false
+	}
+	if action {
+		c.activateMenuItem()
+	} else if c.nav.ApplyMove(delta) {
+		c.Invalidate()
+	}
+	return true
+}
+
+func (c *homeScreenComponent) OnGamepadEvent(element *ui.Element, event ui.GamepadEvent) bool {
+	if delta, handled := c.nav.HandleStick(event); handled {
+		if c.nav.ApplyMove(delta) {
+			c.Invalidate()
+		}
+		return true
+	}
+	if event.Action == ui.GamepadActionButtonDown &&
+		c.actionButton != ui.GamepadButtonNone && event.Button == c.actionButton &&
+		(c.actionIndex < 0 || c.actionIndex == event.Index) {
+		c.activateMenuItem()
+		return true
+	}
+	if delta, handled := c.nav.HandleButton(event); handled {
+		if c.nav.ApplyMove(delta) {
+			c.Invalidate()
+		}
+		return true
+	}
+	return false
 }
 
 func (c *homeScreenComponent) onPlayClicked() {

@@ -83,6 +83,12 @@ type WheelParams struct {
 	Radius      float64 `json:"radius"`
 	Friction    float64 `json:"friction"`
 	Restitution float64 `json:"restitution"`
+	// RoadLoadStiffness is the longitudinal tire stiffness of
+	// the road-load reaction, in N per (m/s) of slip speed at
+	// full (static) load: the road's force on the tire, whose
+	// reaction torque pulls the wheel's spin toward rolling
+	// speed. 0 disables the reaction.
+	RoadLoadStiffness float64 `json:"roadLoadStiffness"`
 }
 
 // HubParams describes one hub (all four share it).
@@ -169,6 +175,7 @@ type GamepadLayout struct {
 	Camera    string `json:"camera"`
 	Recover   string `json:"recover"`
 	Menu      string `json:"menu"`
+	Action    string `json:"action"`
 }
 
 // DefaultGamepadLayout is the layout the game shipped with: left
@@ -185,6 +192,7 @@ func DefaultGamepadLayout() GamepadLayout {
 		Camera:    "*:button5:bool",
 		Recover:   "",
 		Menu:      "*:button9:bool",
+		Action:    "*:button0:bool",
 	}
 }
 
@@ -263,11 +271,12 @@ func DefaultVehicleParams() VehicleParams {
 			Restitution:             0.0,
 		},
 		Wheels: WheelParams{
-			Mass:        20.0,
-			Inertia:     0.9,
-			Radius:      0.25,
-			Friction:    1.0,
-			Restitution: 0.0,
+			Mass:              20.0,
+			Inertia:           0.9,
+			Radius:            0.25,
+			Friction:          1.0,
+			Restitution:       0.0,
+			RoadLoadStiffness: 60.0,
 		},
 		Hubs: HubParams{
 			Mass:    1.0,
@@ -502,7 +511,7 @@ func (p GamepadParams) Validate() error {
 	for _, binding := range []string{
 		p.Layout.Left, p.Layout.Right, p.Layout.Throttle, p.Layout.Brake,
 		p.Layout.ShiftUp, p.Layout.ShiftDown, p.Layout.Camera,
-		p.Layout.Recover, p.Layout.Menu,
+		p.Layout.Recover, p.Layout.Menu, p.Layout.Action,
 	} {
 		if err := validateGamepadBinding(binding); err != nil {
 			return err

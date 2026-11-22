@@ -50,6 +50,11 @@ type playScreenComponent struct {
 	skidMarkSystem   *car.SkidMarkSystem
 	smokeSystem      *car.SmokeSystem
 
+	// Menu navigation state for the escape menu (keyboard arrows
+	// / gamepad D-pad and sticks move the selection, Enter / the
+	// gamepad action binding confirms it).
+	menuNav menuNavigator
+
 	// Escape menu: while open, the scene is frozen (time stands
 	// still) and the menu offers Resume, Restart and Home.
 	menuOpen bool
@@ -64,6 +69,13 @@ type playScreenComponent struct {
 	suspensionLog      *os.File
 	suspensionLogAccum float64
 	suspensionLogTime  float64
+
+	// TEMP DEBUG: wheel spin / slip log for the road-load
+	// reaction diagnosis, one line every 0.05 s in spin-log.txt
+	// next to the executable.
+	spinLog      *os.File
+	spinLogAccum float64
+	spinLogTime  float64
 
 	// Input log: which gamepad index (0..3, -1 = none) is
 	// driving, with the raw trigger readings and the resolved
@@ -143,6 +155,9 @@ func (c *playScreenComponent) OnDelete() {
 	if c.suspensionLog != nil {
 		c.suspensionLog.Close()
 	}
+	if c.spinLog != nil {
+		c.spinLog.Close()
+	}
 	if c.inputLog != nil {
 		c.inputLog.Close()
 	}
@@ -172,6 +187,14 @@ func (c *playScreenComponent) bindPlayScene() {
 	if c.suspensionLog != nil {
 		fmt.Fprintln(c.suspensionLog, "# t[s] speed[m/s] roll[deg] chassisY[m] chassisContact(1/0) | per wheel: disp[m] contact(1/0) | range=[-0.34,-0.18] rest~-0.29, roll>0 = leaning left")
 		slog.Info("suspension log started", "path", suspensionLogPath)
+	}
+
+	// TEMP DEBUG: reopen the spin log for this entry.
+	spinLog, spinLogPath := openSpinLog()
+	c.spinLog = spinLog
+	if c.spinLog != nil {
+		fmt.Fprintln(c.spinLog, "# t[s] speed[m/s] | per wheel FL FR BL BR: spin[rad/s] surf[m/s] vfwd[m/s] slip[m/s] contact(1/0) disp[m]")
+		slog.Info("spin log started", "path", spinLogPath)
 	}
 
 	// Reopen the input log for this entry.
@@ -211,6 +234,7 @@ func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	}
 	c.maybeReloadParams(elapsedSeconds)
 	c.maybeLogSuspension(elapsedSeconds)
+	c.maybeLogSpin(elapsedSeconds)
 	c.maybeLogInput(elapsedSeconds)
 }
 
@@ -233,6 +257,19 @@ func (c *playScreenComponent) restart() {
 	c.suspensionLogTime = 0
 	if c.suspensionLog != nil {
 		fmt.Fprintln(c.suspensionLog, "# restart")
+	}
+}
+
+// activateMenuItem runs the escape menu item that is currently
+// selected through menu navigation, exactly like clicking it.
+func (c *playScreenComponent) activateMenuItem() {
+	switch c.menuNav.Selected() {
+	case 0:
+		c.onResumeClicked()
+	case 1:
+		c.onRestartClicked()
+	case 2:
+		c.onHomeClicked()
 	}
 }
 
@@ -259,6 +296,10 @@ func (c *playScreenComponent) onHomeClicked() {
 // itself still renders and its buttons still work while frozen.
 func (c *playScreenComponent) setMenuOpen(open bool) {
 	c.menuOpen = open
+	if open {
+		// Every menu opening starts on the first item (Resume).
+		c.menuNav = newMenuNavigator(3)
+	}
 	if c.playScene != nil && c.playScene.Scene != nil {
 		if open {
 			c.playScene.Scene.Freeze()
@@ -270,12 +311,19 @@ func (c *playScreenComponent) setMenuOpen(open bool) {
 }
 
 func (c *playScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.KeyboardEvent) bool {
-	// While the escape menu is open, only Escape itself is
-	// handled here; key releases are still passed to the car
-	// system so a key held when the menu opened does not stick.
+	// While the escape menu is open, the menu keys are handled
+	// here: Escape closes the menu, the arrows move the selection
+	// and Enter confirms it. Key releases are still passed to the
+	// car system so a key held when the menu opened does not stick.
 	if c.menuOpen {
 		if event.Code == ui.KeyCodeEscape && event.Action == ui.KeyboardActionDown {
 			c.setMenuOpen(false)
+		} else if delta, action, handled := c.menuNav.HandleKey(event); handled {
+			if action {
+				c.activateMenuItem()
+			} else if c.menuNav.ApplyMove(delta) {
+				c.Invalidate()
+			}
 		} else if event.Action == ui.KeyboardActionUp && c.carSystem != nil {
 			c.carSystem.OnKeyboardEvent(event)
 		}
@@ -333,20 +381,51 @@ func (c *playScreenComponent) OnGamepadEvent(element *ui.Element, event ui.Gamep
 	if c.carSystem != nil && event.Gamepad != nil && event.Gamepad.Connected() {
 		c.carSystem.SetGamepad(event.Gamepad, event.Index)
 	}
-	if event.Action != ui.GamepadActionButtonDown {
+	// While the escape menu is open, the sticks navigate it (the
+	// D-pad and the action button are handled below with the other
+	// button events).
+	if c.menuOpen {
+		if delta, handled := c.menuNav.HandleStick(event); handled {
+			if c.menuNav.ApplyMove(delta) {
+				c.Invalidate()
+			}
+			return true
+		}
+	}
+	if event.Action != ui.GamepadActionButtonDown && event.Action != ui.GamepadActionButtonRepeat {
 		return false
 	}
 	if c.carSystem != nil {
 		if index, menu := c.carSystem.GamepadMenuBinding(); menu != ui.GamepadButtonNone && event.Button == menu && (index < 0 || index == event.Index) {
 			// The bound menu button toggles the escape menu, like Escape.
-			c.setMenuOpen(!c.menuOpen)
-			return true
-		}
-		if index, camera := c.carSystem.GamepadCameraBinding(); camera != ui.GamepadButtonNone && event.Button == camera && (index < 0 || index == event.Index) {
-			if c.cameraController != nil {
-				c.cameraController.CycleView()
+			if event.Action == ui.GamepadActionButtonDown {
+				c.setMenuOpen(!c.menuOpen)
 			}
 			return true
+		}
+		if c.menuOpen && event.Action == ui.GamepadActionButtonDown {
+			if index, action := c.carSystem.GamepadActionBinding(); action != ui.GamepadButtonNone && event.Button == action && (index < 0 || index == event.Index) {
+				// The bound action button confirms the selected
+				// menu item, like Enter or a click.
+				c.activateMenuItem()
+				return true
+			}
+		}
+		if c.menuOpen {
+			if delta, handled := c.menuNav.HandleButton(event); handled {
+				if c.menuNav.ApplyMove(delta) {
+					c.Invalidate()
+				}
+				return true
+			}
+		}
+		if event.Action == ui.GamepadActionButtonDown {
+			if index, camera := c.carSystem.GamepadCameraBinding(); camera != ui.GamepadButtonNone && event.Button == camera && (index < 0 || index == event.Index) {
+				if c.cameraController != nil {
+					c.cameraController.CycleView()
+				}
+				return true
+			}
 		}
 	}
 	return false
@@ -403,7 +482,8 @@ func (c *playScreenComponent) Render() co.Instance {
 
 					co.WithChild("resume-button", co.New(widget.Button, func() {
 						co.WithData(widget.ButtonData{
-							Text: "Resume",
+							Text:     "Resume",
+							Selected: c.menuNav.Selected() == 0,
 						})
 						co.WithCallbackData(widget.ButtonCallbackData{
 							OnClick: c.onResumeClicked,
@@ -412,7 +492,8 @@ func (c *playScreenComponent) Render() co.Instance {
 
 					co.WithChild("restart-button", co.New(widget.Button, func() {
 						co.WithData(widget.ButtonData{
-							Text: "Restart",
+							Text:     "Restart",
+							Selected: c.menuNav.Selected() == 1,
 						})
 						co.WithCallbackData(widget.ButtonCallbackData{
 							OnClick: c.onRestartClicked,
@@ -421,7 +502,8 @@ func (c *playScreenComponent) Render() co.Instance {
 
 					co.WithChild("home-button", co.New(widget.Button, func() {
 						co.WithData(widget.ButtonData{
-							Text: "Home",
+							Text:     "Home",
+							Selected: c.menuNav.Selected() == 2,
 						})
 						co.WithCallbackData(widget.ButtonCallbackData{
 							OnClick: c.onHomeClicked,
@@ -589,6 +671,64 @@ func (c *playScreenComponent) maybeLogSuspension(elapsedSeconds float64) {
 		fmt.Fprintf(c.suspensionLog, " %s disp=%.3f contact=%d", w.Name, w.Displacement, boolToInt(w.Contact))
 	}
 	fmt.Fprintln(c.suspensionLog)
+}
+
+// TEMP DEBUG: writes one wheel-spin sample every 0.05 s to
+// spin-log.txt: chassis forward speed and, per wheel, the spin,
+// the tire surface speed (spin * radius), the wheel's forward
+// speed, the slip velocity (surface - forward), the ground
+// contact flag and the suspension displacement. Runs on the
+// fixed-update thread.
+func (c *playScreenComponent) maybeLogSpin(elapsedSeconds float64) {
+	if c.spinLog == nil || c.car == nil {
+		return
+	}
+	c.spinLogAccum += elapsedSeconds
+	if c.spinLogAccum < 0.05 {
+		return
+	}
+	c.spinLogAccum = 0.0
+	c.spinLogTime += 0.05
+	state := c.car.SuspensionState()
+	chassisBody := c.car.Chassis().Body()
+	forward := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(0, 0, 1))
+	speed := dprec.Vec3Dot(chassisBody.Velocity(), forward)
+	radius := c.car.WheelRadius()
+	fmt.Fprintf(c.spinLog, "t=%.2f speed=%.2f", c.spinLogTime, speed)
+	i := 0
+	for _, axis := range c.car.Axes() {
+		for _, wheel := range []*car.Wheel{axis.LeftWheel(), axis.RightWheel()} {
+			spin := wheel.Velocity()
+			surf := spin * radius
+			vfwd := dprec.Vec3Dot(wheel.Body().Velocity(), forward)
+			contact := false
+			disp := 0.0
+			if i < len(state.Wheels) {
+				contact = state.Wheels[i].Contact
+				disp = state.Wheels[i].Displacement
+			}
+			fmt.Fprintf(c.spinLog, " | spin=%.1f surf=%.2f vfwd=%.2f slip=%.2f contact=%d disp=%.3f",
+				spin, surf, vfwd, surf-vfwd, boolToInt(contact), disp)
+			i++
+		}
+	}
+	fmt.Fprintln(c.spinLog)
+}
+
+// TEMP DEBUG: spin log next to the executable, falling back to
+// the working directory. Returns the file and its path.
+func openSpinLog() (*os.File, string) {
+	dir := "."
+	if exe, err := os.Executable(); err == nil {
+		dir = filepath.Dir(exe)
+	}
+	path := filepath.Join(dir, "spin-log.txt")
+	file, err := os.Create(path)
+	if err != nil {
+		slog.Warn("spin log unavailable", "path", path, "error", err)
+		return nil, ""
+	}
+	return file, path
 }
 
 func boolToInt(b bool) int {

@@ -37,8 +37,8 @@ const (
 	smokeRiseSpeed   = 0.5   // m/s upward drift (slow, leisurely)
 	smokeSpawnHeight = 0.5   // metres above the ground
 	smokeWheelMaxY   = 0.6   // only emit while the wheel is near the ground
-	smokeLatFull     = 6.0   // m/s of sideways speed for full lateral smoke
-	smokeThreshold   = 0.10  // slip below this emits nothing
+	smokeSlipDead    = 0.5   // m/s of slip speed below which nothing emits
+	smokeSlipRamp    = 5.0   // m/s of slip speed from the dead zone to full smoke
 )
 
 // smokeHideY is where idle puffs are parked: far below the terrain
@@ -150,11 +150,10 @@ func (s *SmokeSystem) emit(elapsedSeconds float64) {
 	forward := dprec.QuatVec3Rotation(chassisRot, dprec.NewVec3(0, 0, 1))
 	right := dprec.QuatVec3Rotation(chassisRot, dprec.NewVec3(1, 0, 0))
 
-	// Lateral scrub: when the car slides sideways the tires scrub
-	// even if no single wheel is spinning, so a sideways slide
-	// smokes from all four wheels.
-	latSpeed := math.Abs(dprec.Vec3Dot(chassisBody.Velocity(), right))
-	latFactor := math.Min(latSpeed/smokeLatFull, 1.0)
+	// Lateral slip velocity: when the car slides sideways the
+	// tires scrub even if no single wheel is spinning, so a
+	// sideways slide smokes from all four wheels.
+	latSlip := dprec.Vec3Dot(chassisBody.Velocity(), right)
 
 	radius := car.WheelRadius()
 	for i, wheel := range s.wheels {
@@ -165,8 +164,9 @@ func (s *SmokeSystem) emit(elapsedSeconds float64) {
 			continue
 		}
 		fwdSpeed := dprec.Vec3Dot(wheel.Body().Velocity(), forward)
-		intensity := math.Max(smokeSlip(wheel.Velocity(), fwdSpeed, radius), latFactor)
-		if intensity < smokeThreshold {
+		longSlip := wheel.Velocity()*radius - fwdSpeed
+		intensity := smokeIntensity(longSlip, latSlip)
+		if intensity <= 0 {
 			s.emitAccum[i] = 0
 			continue
 		}
@@ -178,18 +178,18 @@ func (s *SmokeSystem) emit(elapsedSeconds float64) {
 	}
 }
 
-// smokeSlip returns how much a wheel is scrubbing: 0 when rolling
-// freely, ~1 when locked or spinning hard. It compares the tire
-// surface speed (spin * radius) with the car's forward speed,
-// normalized by the larger of the two, so a launch from a
-// standstill reads as full slip while normal rolling reads as ~0.
-func smokeSlip(spin, forwardSpeed, radius float64) float64 {
-	surfaceSpeed := spin * radius
-	denom := math.Max(math.Abs(surfaceSpeed), math.Abs(forwardSpeed))
-	if denom < 0.5 {
-		return 0
-	}
-	return math.Abs(surfaceSpeed-forwardSpeed) / denom
+// smokeIntensity rates how hard a tire is scrubbing from its
+// slip velocity: the velocity of the tire surface relative to
+// the ground at the contact patch, combining the longitudinal
+// component (surface speed minus forward speed) and the lateral
+// component (sideways slide). Smoke comes from frictional heat,
+// which scales with the slip speed itself, not with a slip
+// ratio: a ratio reads high for a gentle scrub at crawling
+// speed and smoked unnaturally, so the intensity is zero below
+// smokeSlipDead and ramps up to full over smokeSlipRamp.
+func smokeIntensity(longSlip, latSlip float64) float64 {
+	slipSpeed := math.Sqrt(longSlip*longSlip + latSlip*latSlip)
+	return math.Min(math.Max((slipSpeed-smokeSlipDead)/smokeSlipRamp, 0), 1)
 }
 
 func (s *SmokeSystem) spawn(wheelPos dprec.Vec3) {

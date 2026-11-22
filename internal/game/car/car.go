@@ -510,6 +510,63 @@ type Car struct {
 // Displacement is the wheel position along the chassis Y axis, the same
 // quantity the range solver limits to [positionY-suspensionLength,
 // positionY] (about [-0.34, -0.18], rest about -0.29).
+// WheelGroundState is one wheel's ground contact and load,
+// used by the road-load reaction: Contact reports whether the
+// wheel touches the terrain, LoadFactor is the suspension load
+// relative to the static rest load (1.0 at rest, 0 at full
+// droop, up to 1.5 at full compression).
+type WheelGroundState struct {
+	Contact    bool
+	LoadFactor float64
+}
+
+// restTravelFraction is the fraction of the suspension travel
+// that is compressed at rest, measured on the course (rest
+// displacement -0.29 m within the range [-0.34, -0.18] m). The
+// load factor is normalized so a wheel at rest reads 1.0.
+const restTravelFraction = 0.69
+
+// StaticWheelLoad returns the static load on one wheel (the
+// total weight spread over four wheels), in newtons.
+func (c *Car) StaticWheelLoad() float64 {
+	totalMass := c.params.Chassis.Mass + 4.0*(c.params.Wheels.Mass+c.params.Hubs.Mass)
+	return totalMass * 9.8 / 4.0
+}
+
+// WheelGroundStates snapshots the ground state of all four
+// wheels in FL, FR, BL, BR order (axes in order, left wheel
+// first), matching the iteration order of the car system.
+func (c *Car) WheelGroundStates() [4]WheelGroundState {
+	var states [4]WheelGroundState
+	chassisBody := c.chassis.body
+	chassisPos := chassisBody.Position()
+	up := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.BasisYVec3())
+	i := 0
+	for ai, axis := range c.axes {
+		maxDisp := axis.positionY
+		travel := 0.16
+		if ai < len(c.params.Axes) {
+			travel = c.params.Axes[ai].SuspensionLength
+		}
+		for _, wheel := range []*Wheel{axis.leftWheel, axis.rightWheel} {
+			rel := dprec.Vec3Diff(wheel.body.Position(), chassisPos)
+			disp := dprec.Vec3Dot(up, rel)
+			load := (maxDisp - disp) / (restTravelFraction * travel)
+			if load < 0 {
+				load = 0
+			} else if load > 1.5 {
+				load = 1.5
+			}
+			states[i] = WheelGroundState{
+				Contact:    c.contact[wheel.body.ID()],
+				LoadFactor: load,
+			}
+			i++
+		}
+	}
+	return states
+}
+
 type WheelSuspensionState struct {
 	Name            string
 	Displacement    float64

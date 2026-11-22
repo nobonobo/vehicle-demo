@@ -171,6 +171,13 @@ func (s *CarSystem) GamepadMenuBinding() (int, ui.GamepadButton) {
 	return b.index, b.uiButton()
 }
 
+// GamepadActionBinding returns the gamepad index (-1 = any) and
+// the ui button bound to the menu action (confirm) input.
+func (s *CarSystem) GamepadActionBinding() (int, ui.GamepadButton) {
+	b := s.gamepadLayout.action
+	return b.index, b.uiButton()
+}
+
 // Reset clears the driving state for a restart: inputs, gear and
 // held keys return to their play-start values.
 func (s *CarSystem) Reset() {
@@ -380,7 +387,9 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 		chassisBody.SetVelocity(velocity)
 	}
 
-	for _, axis := range car.Axes() {
+	groundStates := car.WheelGroundStates()
+
+	for axisIndex, axis := range car.Axes() {
 		// TODO: Use Ackermann steering. Needs an additional steering offset (intersection line) parameter.
 		steeringAngle := -axis.MaxSteeringAngle() * dprec.Angle(s.steeringAmount)
 		steeringQuat := dprec.RotationQuat(steeringAngle, dprec.BasisYVec3())
@@ -455,7 +464,55 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 				dprec.Vec3Prod(rightWheelBody.Rotation().OrientationX(), -rightWheelAmount),
 			))
 		}
+
+		// Road-load reaction: the road pushes back on the
+		// tires, pulling each grounded wheel's spin toward
+		// rolling speed in proportion to its load.
+		s.applyRoadLoad(axis.LeftWheel(), groundStates[axisIndex*2], elapsedSeconds)
+		s.applyRoadLoad(axis.RightWheel(), groundStates[axisIndex*2+1], elapsedSeconds)
 	}
+}
+
+// applyRoadLoad applies the road's reaction torque to one
+// wheel. The longitudinal tire force is proportional to the
+// slip speed (tire surface speed minus the wheel's forward
+// speed) and to the wheel's load, capped by the friction
+// limit mu * N; the reaction torque is that force times the
+// wheel radius, applied about the axle, so a wheel spinning
+// faster than rolling is slowed and a locked wheel on a
+// moving car is spun back up. An airborne or fully unloaded
+// wheel feels nothing: in the air only the brake and the
+// natural decay act on the spin, as they should.
+func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, elapsedSeconds float64) {
+	wheels := s.car.params.Wheels
+	stiffness := wheels.RoadLoadStiffness
+	if stiffness <= 0 || !ground.Contact || ground.LoadFactor <= 0 {
+		return
+	}
+	body := wheel.Body()
+	axle := body.Rotation().OrientationX()
+	// Rolling direction: the axle crossed with world up, the
+	// same convention as the lateral tire model.
+	forward := dprec.Vec3Cross(axle, dprec.BasisYVec3())
+	if dprec.Vec3Dot(forward, forward) < 1e-6 {
+		return
+	}
+	forward = dprec.UnitVec3(forward)
+	spin := dprec.Vec3Dot(body.AngularVelocity(), axle)
+	forwardSpeed := dprec.Vec3Dot(body.Velocity(), forward)
+	slipSpeed := spin*wheels.Radius - forwardSpeed
+	force := stiffness * ground.LoadFactor * slipSpeed
+	maxForce := wheels.Friction * s.car.StaticWheelLoad() * ground.LoadFactor
+	if force > maxForce {
+		force = maxForce
+	} else if force < -maxForce {
+		force = -maxForce
+	}
+	deltaSpin := -force * wheels.Radius / wheels.Inertia * elapsedSeconds
+	body.SetAngularVelocity(dprec.Vec3Sum(
+		body.AngularVelocity(),
+		dprec.Vec3Prod(axle, deltaSpin),
+	))
 }
 
 // wheelSlipRatio compares a wheel's actual spin about its axle with
