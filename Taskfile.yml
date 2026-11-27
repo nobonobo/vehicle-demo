@@ -58,7 +58,13 @@ tasks:
   web:
     desc: Run a web server to serve the game.
     cmds:
-      - go run 'github.com/mokiat/httpserv@v1.0.0' -dir './assets' -host '127.0.0.1'
+      - |
+        server="$(command -v httpserv || true)"
+        if [ -z "$server" ]; then
+          go install 'github.com/mokiat/httpserv@latest'
+          server="$(go env GOPATH)/bin/httpserv"
+        fi
+        "$server" -dir './assets' -host '127.0.0.1'
 
   profile-cpu:
     cmds:
