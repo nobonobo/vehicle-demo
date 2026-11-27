@@ -51,6 +51,15 @@ type VehicleParams struct {
 	Engine      EngineParams  `json:"engine"`
 	Gearbox     GearboxParams `json:"gearbox"`
 	ABSStrength float64       `json:"absStrength"`
+	Sound       SoundParams   `json:"sound"`
+}
+
+// SoundParams controls the procedural engine sound. Enabled
+// turns it on or off entirely; Volume is the master level of
+// the sound, 0 to 1. Both apply live, no restart needed.
+type SoundParams struct {
+	Enabled bool    `json:"enabled"`
+	Volume  float64 `json:"volume"`
 }
 
 // ChassisParams describes the car body. CollisionBoxCenter and
@@ -90,7 +99,8 @@ type WheelParams struct {
 	// the road-load reaction, in N per (m/s) of slip speed at
 	// full (static) load: the road's force on the tire, whose
 	// reaction torque pulls the wheel's spin toward rolling
-	// speed. 0 disables the reaction.
+	// speed and which itself pushes the car. 0 disables the
+	// reaction.
 	RoadLoadStiffness float64 `json:"roadLoadStiffness"`
 }
 
@@ -384,6 +394,10 @@ func DefaultVehicleParams() VehicleParams {
 			ShiftTime:       0.15,
 		},
 		ABSStrength: 0.0,
+		Sound: SoundParams{
+			Enabled: true,
+			Volume:  0.8,
+		},
 	}
 }
 
@@ -473,6 +487,9 @@ func (p VehicleParams) Validate() error {
 	}
 	if p.ABSStrength < 0 || p.ABSStrength > 1 {
 		return fmt.Errorf("absStrength must be between 0 and 1, got %v", p.ABSStrength)
+	}
+	if p.Sound.Volume < 0 || p.Sound.Volume > 1 {
+		return fmt.Errorf("sound.volume must be between 0 and 1, got %v", p.Sound.Volume)
 	}
 	if p.Engine.IdleRPM < 0 {
 		return fmt.Errorf("engine.idleRPM must not be negative, got %v", p.Engine.IdleRPM)

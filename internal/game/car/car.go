@@ -526,11 +526,16 @@ type WheelGroundState struct {
 // load factor is normalized so a wheel at rest reads 1.0.
 const restTravelFraction = 0.69
 
+// TotalMass returns the car's total mass (chassis, wheels and
+// hubs), in kilograms.
+func (c *Car) TotalMass() float64 {
+	return c.params.Chassis.Mass + 4.0*(c.params.Wheels.Mass+c.params.Hubs.Mass)
+}
+
 // StaticWheelLoad returns the static load on one wheel (the
 // total weight spread over four wheels), in newtons.
 func (c *Car) StaticWheelLoad() float64 {
-	totalMass := c.params.Chassis.Mass + 4.0*(c.params.Wheels.Mass+c.params.Hubs.Mass)
-	return totalMass * 9.8 / 4.0
+	return c.TotalMass() * 9.8 / 4.0
 }
 
 // WheelGroundStates snapshots the ground state of all four

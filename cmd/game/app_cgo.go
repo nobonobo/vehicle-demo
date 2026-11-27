@@ -43,6 +43,6 @@ func runApplication() error {
 	cfg.SetVSync(true)
 	cfg.SetIcon("ui/images/icon.png")
 	cfg.SetLocator(locator)
-	cfg.SetAudioEnabled(false)
+	cfg.SetAudioEnabled(true)
 	return nativeapp.Run(cfg, app.NewLayeredController(gameController, uiController))
 }

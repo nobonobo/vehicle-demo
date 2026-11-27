@@ -125,6 +125,12 @@ func (s *CarSystem) MaxEngineRPM() float64 {
 	return s.drivetrain.MaxRPM()
 }
 
+// Throttle returns the current acceleration input, 0 to 1,
+// from the keyboard and the gamepad combined.
+func (s *CarSystem) Throttle() float64 {
+	return s.acceleration
+}
+
 // SetGamepad hands a connected gamepad to the car system, so
 // it can be polled alongside the keyboard. index is the gamepad
 // number 0..3 the event reported; the gamepad is kept in that
@@ -441,7 +447,14 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 	// The torque works against the wheels' inertia plus the
 	// engine's rotational inertia reflected through the gear
 	// ratio, so it spins the wheels up slower in low gears.
-	driveDeltaVelocity := driveTorque / s.drivetrain.EffectiveWheelInertia(car.WheelInertia(), 4) * elapsedSeconds
+	// While the clutch is still slipping (the engagement phase
+	// after a shift) the engine is decoupled, so only the
+	// wheels' own inertia applies.
+	driveInertia := s.drivetrain.EffectiveWheelInertia(car.WheelInertia(), 4)
+	if s.drivetrain.Engaging() {
+		driveInertia = car.WheelInertia()
+	}
+	driveDeltaVelocity := driveTorque / driveInertia * elapsedSeconds
 
 	for axisIndex, axis := range car.Axes() {
 		// TODO: Use Ackermann steering. Needs an additional steering offset (intersection line) parameter.
@@ -517,22 +530,29 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 
 		// Road-load reaction: the road pushes back on the
 		// tires, pulling each grounded wheel's spin toward
-		// rolling speed in proportion to its load.
+		// rolling speed in proportion to its load, and pushes
+		// the car with the same force.
 		s.applyRoadLoad(axis.LeftWheel(), groundStates[axisIndex*2], elapsedSeconds)
 		s.applyRoadLoad(axis.RightWheel(), groundStates[axisIndex*2+1], elapsedSeconds)
 	}
 }
 
-// applyRoadLoad applies the road's reaction torque to one
-// wheel. The longitudinal tire force is proportional to the
-// slip speed (tire surface speed minus the wheel's forward
-// speed) and to the wheel's load, capped by the friction
-// limit mu * N; the reaction torque is that force times the
-// wheel radius, applied about the axle, so a wheel spinning
-// faster than rolling is slowed and a locked wheel on a
-// moving car is spun back up. An airborne or fully unloaded
-// wheel feels nothing: in the air only the brake and the
-// natural decay act on the spin, as they should.
+// applyRoadLoad applies the road's longitudinal tire force
+// to one wheel and, as its pair, to the car. The force is
+// proportional to the slip speed (tire surface speed minus
+// the wheel's forward speed) and to the wheel's load, capped
+// by the friction limit mu * N. The reaction torque (force
+// times the wheel radius, about the axle) slows a wheel
+// spinning faster than rolling and spins a locked wheel on a
+// moving car back up; the same force applied to the chassis
+// is what actually pushes the car forward (and holds it back
+// when the slip is negative, as under engine braking or a
+// locked wheel). Applying only the torque half would delete
+// the wheel's spin energy without moving the car, which
+// feels like a large rolling resistance under power. An
+// airborne or fully unloaded wheel feels nothing: in the air
+// only the brake and the natural decay act on the spin, as
+// they should.
 func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, elapsedSeconds float64) {
 	wheels := s.car.params.Wheels
 	stiffness := wheels.RoadLoadStiffness
@@ -562,6 +582,16 @@ func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, elapsed
 	body.SetAngularVelocity(dprec.Vec3Sum(
 		body.AngularVelocity(),
 		dprec.Vec3Prod(axle, deltaSpin),
+	))
+
+	// The paired force on the car, over the whole car's mass.
+	// The yaw from a left/right force difference is neglected:
+	// the force is applied as a pure velocity change of the
+	// chassis along the wheel's rolling direction.
+	chassisBody := s.car.Chassis().Body()
+	chassisBody.SetVelocity(dprec.Vec3Sum(
+		chassisBody.Velocity(),
+		dprec.Vec3Prod(forward, force*elapsedSeconds/s.car.TotalMass()),
 	))
 }
 

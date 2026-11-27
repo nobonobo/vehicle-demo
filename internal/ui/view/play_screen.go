@@ -45,6 +45,7 @@ type playScreenComponent struct {
 	playScene *model.PlayScene
 
 	carSystem        *car.CarSystem
+	engineSound      *car.EngineSound
 	car              *car.Car
 	cameraController *car.CameraController
 	skidMarkSystem   *car.SkidMarkSystem
@@ -146,9 +147,15 @@ func (c *playScreenComponent) OnCreate() {
 	playScene.Scene.Unfreeze()
 	c.engine.SetActiveScene(playScene.Scene)
 	c.engine.ResetDeltaTime()
+	if c.engineSound != nil {
+		c.engineSound.Start()
+	}
 }
 
 func (c *playScreenComponent) OnDelete() {
+	if c.engineSound != nil {
+		c.engineSound.Stop()
+	}
 	if c.playScene != nil {
 		c.playScene.Session = nil
 	}
@@ -173,6 +180,7 @@ func (c *playScreenComponent) OnDelete() {
 func (c *playScreenComponent) bindPlayScene() {
 	scene := c.playScene
 	c.carSystem = scene.CarSystem
+	c.engineSound = scene.EngineSound
 	c.car = scene.Car
 	c.cameraController = scene.CameraController
 	c.skidMarkSystem = scene.SkidMarkSystem
@@ -225,6 +233,9 @@ func (c *playScreenComponent) Paused() bool {
 // so it always runs on the currently active component.
 func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	c.carSystem.OnFixedUpdate(elapsedSeconds)
+	if c.engineSound != nil {
+		c.engineSound.Update(elapsedSeconds, c.carSystem.EngineRPM(), c.carSystem.Throttle())
+	}
 	c.cameraController.Update()
 	if c.skidMarkSystem != nil {
 		c.skidMarkSystem.Update(elapsedSeconds)
@@ -305,6 +316,13 @@ func (c *playScreenComponent) setMenuOpen(open bool) {
 			c.playScene.Scene.Freeze()
 		} else {
 			c.playScene.Scene.Unfreeze()
+		}
+	}
+	if c.engineSound != nil {
+		if open {
+			c.engineSound.Pause()
+		} else {
+			c.engineSound.Resume()
 		}
 	}
 	c.Invalidate()
@@ -619,6 +637,12 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 		RecoverEnabled:            inputParams.Keyboard.RecoverEnabled,
 		SteeringSpeedLimitEnabled: inputParams.Keyboard.SteeringSpeedLimitEnabled,
 	})
+	// Engine sound: a synthesized loop whose rate follows the
+	// revs. Created with the scene, like the skid marks and the
+	// smoke, so it survives Home -> Play re-entries; the
+	// component starts and stops it per entry.
+	engineSound := car.NewEngineSound(c.engine.Audio(), vehicleParams.Engine, vehicleParams.Sound)
+
 	// The gamepad setup (enabled / deadzone) lives in input.json
 	// too, but NewCarSystem only takes the keyboard config, so
 	// apply the whole input params here: without this call the
@@ -658,6 +682,7 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	playScene := &model.PlayScene{
 		Scene:             scene,
 		CarSystem:         carSystem,
+		EngineSound:       engineSound,
 		Car:               vehicle,
 		CameraController:  cameraController,
 		SkidMarkSystem:    skidMarkSystem,
@@ -860,6 +885,13 @@ func (c *playScreenComponent) maybeReloadParams(elapsedSeconds float64) {
 		}
 		notes := c.carSystem.ApplyParams(params)
 		c.cameraController.ApplyVehicleParams(params)
+		if c.engineSound != nil {
+			c.engineSound.ApplyParams(params.Sound)
+			// Re-enabling while the play view is active starts
+			// the sound; disabling already stopped it inside
+			// ApplyParams.
+			c.engineSound.Start()
+		}
 		slog.Info("vehicle params reloaded", "path", path,
 			"maxAcceleration", params.Axes[0].MaxAcceleration,
 			"springFrequency", params.Axes[0].SpringFrequency,

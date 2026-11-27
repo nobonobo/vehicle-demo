@@ -55,6 +55,7 @@ type PlayScene struct {
 	// Session objects, created with the scene and shared by every
 	// entry into the play view.
 	CarSystem        *car.CarSystem
+	EngineSound      *car.EngineSound
 	Car              *car.Car
 	CameraController *car.CameraController
 	SkidMarkSystem   *car.SkidMarkSystem

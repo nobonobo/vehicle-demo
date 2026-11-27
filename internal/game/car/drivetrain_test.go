@@ -320,8 +320,8 @@ func TestShiftEngagementInertia(t *testing.T) {
 
 	lightGap, lightSteps, lightTorque := run(0.15)
 	heavyGap, heavySteps, heavyTorque := run(0.6)
-	if lightTorque != 0 || heavyTorque != 0 {
-		t.Errorf("during engagement: torque %v / %v, want 0 while the clutch slips", lightTorque, heavyTorque)
+	if lightTorque <= 0 || heavyTorque <= 0 {
+		t.Errorf("during engagement: torque %v / %v, want the clutch's transmitted torque (positive)", lightTorque, heavyTorque)
 	}
 	if lightSteps < 0 || heavySteps < 0 {
 		t.Fatalf("engagement never locked: light %d steps, heavy %d steps", lightSteps, heavySteps)
@@ -334,5 +334,39 @@ func TestShiftEngagementInertia(t *testing.T) {
 	}
 	if lightSteps >= heavySteps {
 		t.Errorf("settling steps: light %d, heavy %d, want the heavier engine slower", lightSteps, heavySteps)
+	}
+}
+
+// TestLaunchFromNeutralRevs covers the standing launch the
+// engagement transmission exists for: rev the engine in neutral,
+// drop into first, and the slipping clutch must push the wheels
+// at once (no shift cut out of neutral) with a large torque,
+// while the revs fall as their energy goes into the wheels.
+func TestLaunchFromNeutralRevs(t *testing.T) {
+	d := testDrivetrain()
+	d.ShiftDown()  // 1 -> N
+	for range 10 { // ride out the shift cut in neutral
+		d.DriveTorque(0.016, 0, 0, 4)
+	}
+	for range 30 { // rev in neutral for about half a second
+		d.DriveTorque(0.016, 1.0, 0, 4)
+	}
+	revved := d.RPM()
+	if revved < 3000 {
+		t.Fatalf("revved to %v rpm, want over 3000", revved)
+	}
+	d.ShiftUp() // N -> 1: no shift cut out of neutral
+	got := d.DriveTorque(0.016, 1.0, 0, 4)
+	if got < 500 {
+		t.Errorf("launch torque %v Nm per wheel, want the clutch's transmitted torque (roughly 1200)", got)
+	}
+	if !d.Engaging() {
+		t.Error("clutch should still be engaging right after the launch step")
+	}
+	for range 5 { // the revs fall while the clutch slips
+		d.DriveTorque(0.016, 1.0, 0, 4)
+	}
+	if d.RPM() >= revved {
+		t.Errorf("revs %v after slipping, want below the revved %v", d.RPM(), revved)
 	}
 }

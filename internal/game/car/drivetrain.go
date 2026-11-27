@@ -112,21 +112,46 @@ func (d *Drivetrain) MaxRPM() float64 {
 	return d.engine.MaxRPM
 }
 
+// Engaging reports whether the clutch is in its post-shift
+// engagement phase (slipping, not yet locked). While it slips,
+// the transmitted torque works against the wheels' own inertia
+// only: the engine's inertia is decoupled.
+func (d *Drivetrain) Engaging() bool {
+	return d.engaging
+}
+
 // ShiftUp steps one gear up (R -> N -> 1 -> 2 ...), stopping at
 // the top gear. A shift that changes the gear cuts the drive
-// torque for the configured shift time.
+// torque for the configured shift time, except out of neutral:
+// leaving neutral there is no gear pair to synchronize, so the
+// clutch engagement starts at once and a launch is not held up
+// by the cut.
 func (d *Drivetrain) ShiftUp() {
 	if d.gear < len(d.gearbox.GearRatios) {
+		fromNeutral := d.gear == 0
 		d.gear++
 		d.shiftTimer = d.gearbox.ShiftTime
+		if fromNeutral {
+			d.shiftTimer = 0
+			d.engaging = true
+			d.engageTime = 0
+		}
 	}
 }
 
-// ShiftDown steps one gear down, stopping at reverse.
+// ShiftDown steps one gear down, stopping at reverse. Leaving
+// neutral (into reverse) starts the engagement at once, as in
+// ShiftUp.
 func (d *Drivetrain) ShiftDown() {
 	if d.gear > -1 {
+		fromNeutral := d.gear == 0
 		d.gear--
 		d.shiftTimer = d.gearbox.ShiftTime
+		if fromNeutral {
+			d.shiftTimer = 0
+			d.engaging = true
+			d.engageTime = 0
+		}
 	}
 }
 
@@ -180,8 +205,9 @@ func (d *Drivetrain) TorqueAt(rpm float64) float64 {
 // inertia instead of following the wheels. When a shift lands in
 // a gear, the clutch then engages over a short phase (see
 // engageStep) that pulls the revs onto the new gear's speed at
-// the rate the inertia allows; the torque stays cut until it
-// locks. With the throttle closed the engine brakes: a negative
+// the rate the inertia allows, transmitting its clutch torque
+// to the wheels while it slips. With the throttle closed the
+// engine brakes: a negative
 // torque that grows with the revs above idle. Past MaxRPM the
 // limiter cuts the drive and only the braking remains.
 func (d *Drivetrain) DriveTorque(elapsedSeconds, throttle, drivenSpin float64, drivenWheels int) float64 {
@@ -209,8 +235,21 @@ func (d *Drivetrain) DriveTorque(elapsedSeconds, throttle, drivenSpin float64, d
 	}
 
 	if d.engaging {
-		if !d.engageStep(elapsedSeconds, throttle, drivenSpin) {
-			return 0
+		locked, clutch := d.engageStep(elapsedSeconds, throttle, drivenSpin)
+		if !locked {
+			// The slipping clutch transmits its torque to the
+			// wheels (the reaction to the torque it applies to
+			// the engine), so a launch from a revved standstill
+			// pushes the car while the revs settle, instead of
+			// throwing the revs away.
+			if drivenWheels <= 0 {
+				return 0
+			}
+			direction := 1.0
+			if d.gear < 0 {
+				direction = -1.0
+			}
+			return -direction * clutch * d.TotalRatio() / float64(drivenWheels)
 		}
 		d.engaging = false
 	}
@@ -296,17 +335,18 @@ func (d *Drivetrain) peakTorque() float64 {
 }
 
 // engageStep advances the clutch engagement after a shift by one
-// step and reports whether the clutch is fully locked. The
-// clutch pulls the engine speed towards the speed the wheels
-// dictate through the new gear, transmitting at most a capacity
-// torque (half again the curve's peak); the engine answers with
-// its rotational inertia, so a heavier engine takes longer to
+// step and reports whether the clutch is fully locked, together
+// with the clutch torque it applied to the engine (so the caller
+// can transmit the reaction to the wheels). The clutch pulls
+// the engine speed towards the speed the wheels dictate through
+// the new gear, transmitting at most a capacity torque (half
+// again the curve's peak); the engine answers with its
+// rotational inertia, so a heavier engine takes longer to
 // settle onto the new gear, and a throttle blip on a downshift
 // (rev matching) speeds the settling up because the engine's own
-// net torque still applies. No torque reaches the wheels while
-// the clutch slips. Engagement is forced after a second, in
-// case the target speed keeps running away.
-func (d *Drivetrain) engageStep(elapsedSeconds, throttle, drivenSpin float64) bool {
+// net torque still applies. Engagement is forced after a
+// second, in case the target speed keeps running away.
+func (d *Drivetrain) engageStep(elapsedSeconds, throttle, drivenSpin float64) (bool, float64) {
 	ratio := d.TotalRatio()
 	target := math.Max(d.engine.IdleRPM, math.Abs(drivenSpin)*ratio*60.0/(2.0*math.Pi))
 	d.engageTime += elapsedSeconds
@@ -316,7 +356,7 @@ func (d *Drivetrain) engageStep(elapsedSeconds, throttle, drivenSpin float64) bo
 	delta := targetOmega - omega
 	if math.Abs(delta) <= engageLockBand || d.engageTime > 1.0 {
 		d.rpm = target
-		return true
+		return true, 0
 	}
 
 	capacity := d.peakTorque() * 1.5
@@ -338,7 +378,7 @@ func (d *Drivetrain) engageStep(elapsedSeconds, throttle, drivenSpin float64) bo
 	omega += step
 	d.rpm = omega * 60.0 / (2.0 * math.Pi)
 	d.rpm = math.Min(math.Max(d.rpm, d.engine.IdleRPM), d.engine.MaxRPM*1.05)
-	return math.Abs(targetOmega-omega) <= engageLockBand
+	return math.Abs(targetOmega-omega) <= engageLockBand, clutch
 }
 
 // EffectiveWheelInertia returns the inertia in kg·m² that the
