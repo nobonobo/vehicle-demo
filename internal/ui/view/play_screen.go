@@ -453,6 +453,38 @@ func (c *playScreenComponent) Render() co.Instance {
 			}))
 		}
 
+		co.WithChild("hud-cluster", co.New(widget.Cluster, func() {
+			co.WithLayoutData(layout.Data{
+				Right:  opt.V(16),
+				Bottom: opt.V(16),
+				Width:  opt.V(208),
+				Height: opt.V(208),
+			})
+			co.WithData(widget.ClusterData{
+				Values: func() widget.ClusterValues {
+					values := widget.ClusterValues{Gear: "-"}
+					if c.carSystem != nil {
+						values.RPM = c.carSystem.EngineRPM()
+						values.MaxRPM = c.carSystem.MaxEngineRPM()
+						values.Gear = c.carSystem.GearLabel()
+					}
+					if c.car != nil {
+						// Road speed along the car's forward
+						// direction, like the spin log: sideways
+						// sliding does not count as speed.
+						body := c.car.Chassis().Body()
+						forward := dprec.QuatVec3Rotation(body.Rotation(), dprec.NewVec3(0, 0, 1))
+						speed := dprec.Vec3Dot(body.Velocity(), forward) * 3.6
+						if speed < 0 {
+							speed = -speed
+						}
+						values.SpeedKmh = speed
+					}
+					return values
+				},
+			})
+		}))
+
 		if c.menuOpen {
 			co.WithChild("pause-menu", co.New(std.Container, func() {
 				co.WithLayoutData(layout.Data{
@@ -694,7 +726,13 @@ func (c *playScreenComponent) maybeLogSpin(elapsedSeconds float64) {
 	forward := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(0, 0, 1))
 	speed := dprec.Vec3Dot(chassisBody.Velocity(), forward)
 	radius := c.car.WheelRadius()
-	fmt.Fprintf(c.spinLog, "t=%.2f speed=%.2f", c.spinLogTime, speed)
+	gearLabel := "-"
+	engineRPM := 0.0
+	if c.carSystem != nil {
+		gearLabel = c.carSystem.GearLabel()
+		engineRPM = c.carSystem.EngineRPM()
+	}
+	fmt.Fprintf(c.spinLog, "t=%.2f speed=%.2f gear=%s rpm=%.0f", c.spinLogTime, speed, gearLabel, engineRPM)
 	i := 0
 	for _, axis := range c.car.Axes() {
 		for _, wheel := range []*car.Wheel{axis.LeftWheel(), axis.RightWheel()} {

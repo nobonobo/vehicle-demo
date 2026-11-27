@@ -714,6 +714,25 @@ func (c *Car) WheelRadius() float64 {
 	return c.params.Wheels.Radius
 }
 
+// WheelInertia returns the wheel moment of inertia from the
+// current params.
+func (c *Car) WheelInertia() float64 {
+	return c.params.Wheels.Inertia
+}
+
+// EngineParams returns the engine params the car currently runs
+// with. It follows hot reloads because ApplyParams replaces
+// c.params.
+func (c *Car) EngineParams() EngineParams {
+	return c.params.Engine
+}
+
+// GearboxParams returns the gearbox params the car currently
+// runs with.
+func (c *Car) GearboxParams() GearboxParams {
+	return c.params.Gearbox
+}
+
 type Chassis struct {
 	node       hierarchy.NodeID
 	body       physics.BodyHandle

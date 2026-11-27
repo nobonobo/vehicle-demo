@@ -3,7 +3,8 @@
 // three files, each hot-reloaded while the game is running (see the
 // play screen's reload check):
 //
-//   - vehicle.json: the car itself (chassis, wheels, hubs, axes)
+//   - vehicle.json: the car itself (chassis, wheels, hubs, axes,
+//     engine, gearbox)
 //   - camera.json: the chase camera
 //   - input.json: the input devices; the keyboard response speeds
 //     and the steering assists (recover, speed-sensitive steering
@@ -11,8 +12,8 @@
 //
 // Hot-reloadable (applied live): masses, inertias, suspension
 // frequency/damping/relaxed length, spring length, suspension length,
-// per-axis steering/acceleration/braking/reverse, anti-roll bar
-// stiffness, ABS strength, input response speeds and the
+// per-axis steering/braking, anti-roll bar stiffness, ABS strength,
+// the engine and gearbox, input response speeds and the
 // recover/speed-limit toggles, and the camera. Everything else (node names, axis position
 // and width, collision shapes, center of mass) is baked in when the
 // car is built and needs a restart; NeedsRestart reports exactly
@@ -47,6 +48,8 @@ type VehicleParams struct {
 	Wheels      WheelParams   `json:"wheels"`
 	Hubs        HubParams     `json:"hubs"`
 	Axes        []AxisParams  `json:"axes"`
+	Engine      EngineParams  `json:"engine"`
+	Gearbox     GearboxParams `json:"gearbox"`
 	ABSStrength float64       `json:"absStrength"`
 }
 
@@ -108,6 +111,11 @@ type HubParams struct {
 // generates a lateral force proportional to its slip angle, up to
 // the friction limit, so a slide is caught and the car returns to
 // grip. 0 disables the tire model (the original behaviour).
+// MaxAcceleration and ReverseRatio are leftovers of the original
+// direct drive: the drive torque now comes from the engine and
+// gearbox (see EngineParams and GearboxParams), so they no longer
+// affect driving. They stay in the file format so older params
+// files keep loading.
 type AxisParams struct {
 	Position              [3]float64 `json:"position"`
 	Width                 float64    `json:"width"`
@@ -126,6 +134,38 @@ type AxisParams struct {
 	RightWheelNode        string     `json:"rightWheelNode"`
 	LeftHubNode           string     `json:"leftHubNode"`
 	RightHubNode          string     `json:"rightHubNode"`
+}
+
+// EngineParams describes the engine (see Drivetrain). TorqueCurve
+// is the full-throttle torque curve as [rpm, Nm] points in
+// ascending rpm order; the torque between points is linearly
+// interpolated and clamped to the end points outside the range.
+// EngineBraking is the braking torque in Nm at MaxRPM with the
+// throttle closed; it scales down linearly towards IdleRPM.
+// Inertia is the engine's rotational inertia in kg·m²: it sets
+// how fast the revs rise and fall while the engine is
+// disconnected (neutral, shifting), and it reflects through the
+// gear ratio into the inertia the drive torque works against at
+// the wheels. All values apply live, no restart needed.
+type EngineParams struct {
+	IdleRPM       float64      `json:"idleRPM"`
+	MaxRPM        float64      `json:"maxRPM"`
+	TorqueCurve   [][2]float64 `json:"torqueCurve"`
+	EngineBraking float64      `json:"engineBraking"`
+	Inertia       float64      `json:"inertia"`
+}
+
+// GearboxParams describes the gearbox (see Drivetrain). GearRatios
+// lists the forward gear ratios, first gear first; every gear's
+// torque is additionally multiplied by FinalDriveRatio.
+// ReverseRatio is the reverse gear's ratio (before the final
+// drive). ShiftTime is how long a gear change cuts the drive
+// torque, in seconds. All values apply live, no restart needed.
+type GearboxParams struct {
+	GearRatios      []float64 `json:"gearRatios"`
+	FinalDriveRatio float64   `json:"finalDriveRatio"`
+	ReverseRatio    float64   `json:"reverseRatio"`
+	ShiftTime       float64   `json:"shiftTime"`
 }
 
 // InputParams is the whole content of params/input.json. Everything
@@ -322,6 +362,27 @@ func DefaultVehicleParams() VehicleParams {
 				RightHubNode:          "BRHub",
 			},
 		},
+		Engine: EngineParams{
+			IdleRPM: 900.0,
+			MaxRPM:  6500.0,
+			TorqueCurve: [][2]float64{
+				{900.0, 125.0},
+				{1500.0, 170.0},
+				{2500.0, 185.0},
+				{3500.0, 198.0},
+				{4500.0, 205.0},
+				{5500.0, 192.0},
+				{6500.0, 168.0},
+			},
+			EngineBraking: 50.0,
+			Inertia:       0.15,
+		},
+		Gearbox: GearboxParams{
+			GearRatios:      []float64{4.0, 2.4, 1.8, 1.4, 1.1, 0.85, 0.65},
+			FinalDriveRatio: 3.9,
+			ReverseRatio:    3.3,
+			ShiftTime:       0.15,
+		},
 		ABSStrength: 0.0,
 	}
 }
@@ -412,6 +473,46 @@ func (p VehicleParams) Validate() error {
 	}
 	if p.ABSStrength < 0 || p.ABSStrength > 1 {
 		return fmt.Errorf("absStrength must be between 0 and 1, got %v", p.ABSStrength)
+	}
+	if p.Engine.IdleRPM < 0 {
+		return fmt.Errorf("engine.idleRPM must not be negative, got %v", p.Engine.IdleRPM)
+	}
+	if p.Engine.MaxRPM <= p.Engine.IdleRPM {
+		return fmt.Errorf("engine.maxRPM must be greater than engine.idleRPM, got %v <= %v", p.Engine.MaxRPM, p.Engine.IdleRPM)
+	}
+	if len(p.Engine.TorqueCurve) == 0 {
+		return fmt.Errorf("engine.torqueCurve must have at least 1 point")
+	}
+	for i, point := range p.Engine.TorqueCurve {
+		if point[1] < 0 {
+			return fmt.Errorf("engine.torqueCurve[%d] torque must not be negative, got %v", i, point[1])
+		}
+		if i > 0 && point[0] <= p.Engine.TorqueCurve[i-1][0] {
+			return fmt.Errorf("engine.torqueCurve must be in ascending rpm order, got %v after %v", point[0], p.Engine.TorqueCurve[i-1][0])
+		}
+	}
+	if p.Engine.EngineBraking < 0 {
+		return fmt.Errorf("engine.engineBraking must not be negative, got %v", p.Engine.EngineBraking)
+	}
+	if p.Engine.Inertia <= 0 {
+		return fmt.Errorf("engine.inertia must be positive, got %v", p.Engine.Inertia)
+	}
+	if len(p.Gearbox.GearRatios) == 0 {
+		return fmt.Errorf("gearbox.gearRatios must have at least 1 gear")
+	}
+	for i, ratio := range p.Gearbox.GearRatios {
+		if ratio <= 0 {
+			return fmt.Errorf("gearbox.gearRatios[%d] must be positive, got %v", i, ratio)
+		}
+	}
+	if p.Gearbox.FinalDriveRatio <= 0 {
+		return fmt.Errorf("gearbox.finalDriveRatio must be positive, got %v", p.Gearbox.FinalDriveRatio)
+	}
+	if p.Gearbox.ReverseRatio <= 0 {
+		return fmt.Errorf("gearbox.reverseRatio must be positive, got %v", p.Gearbox.ReverseRatio)
+	}
+	if p.Gearbox.ShiftTime < 0 || p.Gearbox.ShiftTime > 2 {
+		return fmt.Errorf("gearbox.shiftTime must be between 0 and 2, got %v", p.Gearbox.ShiftTime)
 	}
 	if len(p.Axes) != 2 {
 		return fmt.Errorf("axes must have exactly 2 entries (front, rear), got %d", len(p.Axes))

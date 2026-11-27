@@ -6,14 +6,6 @@ import (
 	"github.com/mokiat/lacking/ui"
 )
 
-const (
-	CarGearNeutral CarGear = iota
-	CarGearForward
-	CarGearReverse
-)
-
-type CarGear int
-
 // CarKeyboardConfig maps keyboard input to the car, following rally-mka.
 type CarKeyboardConfig struct {
 	AccelerateKey ui.KeyCode
@@ -54,9 +46,17 @@ type CarSystem struct {
 	steeringAmount float64
 	acceleration   float64
 	deceleration   float64
-	gear           CarGear
 	recover        bool
 	lightsOn       bool
+
+	// drivetrain is the engine and gearbox between the throttle
+	// and the wheels (see Drivetrain). Shifting is edge-triggered:
+	// prevShiftUp/prevShiftDown remember the combined keyboard and
+	// gamepad shift inputs of the previous step, so one press
+	// steps exactly one gear.
+	drivetrain    *Drivetrain
+	prevShiftUp   bool
+	prevShiftDown bool
 
 	// Gamepad input, driven alongside the keyboard: the play
 	// screen hands connected gamepads over via SetGamepad,
@@ -68,11 +68,13 @@ type CarSystem struct {
 	// input.json (see GamepadLayout); a binding applies to the
 	// gamepad with its index, or to any gamepad when its index
 	// is "*".
-	gamepads        [4]app.Gamepad
-	gamepadEnabled  bool
-	gamepadDeadzone float64
-	gamepadLayout   gamepadLayout
-	gamepadRecover  bool
+	gamepads         [4]app.Gamepad
+	gamepadEnabled   bool
+	gamepadDeadzone  float64
+	gamepadLayout    gamepadLayout
+	gamepadRecover   bool
+	gamepadShiftUp   bool
+	gamepadShiftDown bool
 }
 
 func NewCarSystem(car *Car, keyboard CarKeyboardConfig) *CarSystem {
@@ -81,7 +83,7 @@ func NewCarSystem(car *Car, keyboard CarKeyboardConfig) *CarSystem {
 		keyboard:       keyboard,
 		keysOfInterest: make(map[ui.KeyCode]struct{}),
 		keyStates:      make(map[ui.KeyCode]bool),
-		gear:           CarGearForward,
+		drivetrain:     NewDrivetrain(car.EngineParams(), car.GearboxParams()),
 	}
 }
 
@@ -94,7 +96,33 @@ func (s *CarSystem) SetLightsOn(on bool) {
 // returns the names of creation-time values that changed and need a
 // restart.
 func (s *CarSystem) ApplyParams(params VehicleParams) []string {
-	return s.car.ApplyParams(params)
+	notes := s.car.ApplyParams(params)
+	s.drivetrain.ApplyParams(params.Engine, params.Gearbox)
+	return notes
+}
+
+// Gear returns the drivetrain's current gear: -1 reverse, 0
+// neutral, 1..n forward.
+func (s *CarSystem) Gear() int {
+	return s.drivetrain.Gear()
+}
+
+// GearLabel returns the current gear as a driver would read it:
+// "R", "N" or the forward gear number.
+func (s *CarSystem) GearLabel() string {
+	return s.drivetrain.GearLabel()
+}
+
+// EngineRPM returns the current engine speed in revolutions per
+// minute.
+func (s *CarSystem) EngineRPM() float64 {
+	return s.drivetrain.RPM()
+}
+
+// MaxEngineRPM returns the engine's redline speed in revolutions
+// per minute.
+func (s *CarSystem) MaxEngineRPM() float64 {
+	return s.drivetrain.MaxRPM()
 }
 
 // SetGamepad hands a connected gamepad to the car system, so
@@ -185,7 +213,9 @@ func (s *CarSystem) Reset() {
 	s.steeringAmount = 0
 	s.acceleration = 0
 	s.deceleration = 0
-	s.gear = CarGearForward
+	s.drivetrain.Reset()
+	s.prevShiftUp = false
+	s.prevShiftDown = false
 	s.recover = false
 	s.lightsOn = false
 	for key := range s.keyStates {
@@ -215,11 +245,14 @@ func (s *CarSystem) OnFixedUpdate(elapsedSeconds float64) {
 // so the keyboard and the gamepad coexist: whichever device is
 // moved wins for that axis. The bindings come from input.json
 // (see GamepadLayout): left/right steer, throttle/brake are the
-// pedals, shift-up/down select Drive/Reverse, recover holds the
-// same role as the keyboard Recover key. A disconnected,
-// unsupported or disabled gamepad contributes nothing, so the
-// keyboard keeps working alone.
+// pedals, shift-up/down are remembered for the edge-triggered
+// gear shift in updateKeyboard, recover holds the same role as
+// the keyboard Recover key. A disconnected, unsupported or
+// disabled gamepad contributes nothing, so the keyboard keeps
+// working alone.
 func (s *CarSystem) applyGamepadInput() {
+	s.gamepadShiftUp = false
+	s.gamepadShiftDown = false
 	if !s.gamepadEnabled {
 		return
 	}
@@ -246,14 +279,11 @@ func (s *CarSystem) applyGamepadInput() {
 	if brake := layout.brake.value(gamepad, index, s.gamepadDeadzone); brake > s.deceleration {
 		s.deceleration = brake
 	}
-	// Gear: level-triggered, like the keyboard ShiftUp/ShiftDown
-	// keys below.
-	if layout.shiftDown.pressed(gamepad, index) {
-		s.gear = CarGearReverse
-	}
-	if layout.shiftUp.pressed(gamepad, index) {
-		s.gear = CarGearForward
-	}
+	// Gear: remembered here; updateKeyboard combines these with
+	// the keyboard ShiftUp/ShiftDown keys and shifts on the
+	// rising edge, so one press steps exactly one gear.
+	s.gamepadShiftDown = layout.shiftDown.pressed(gamepad, index)
+	s.gamepadShiftUp = layout.shiftUp.pressed(gamepad, index)
 	// Recover: remembered for the keyboard line below, which
 	// ORs the keyboard key and the gamepad button.
 	s.gamepadRecover = layout.recover.pressed(gamepad, index)
@@ -348,12 +378,20 @@ func (s *CarSystem) updateKeyboard(elapsedSeconds float64) {
 	// angle is derived from it in updateCar.
 	s.steeringAmount = float64(dprec.Clamp(steeringAngle+recoverAngle, -maxSteeringAngle, maxSteeringAngle) / maxSteeringAngle)
 
-	if s.keyStates[keyboard.ShiftDownKey] {
-		s.gear = CarGearReverse
+	// Gear shifting is edge-triggered: one press of ShiftUp or
+	// ShiftDown (keyboard or gamepad) steps the gearbox one gear
+	// (… 2, 1, N, R), replacing the previous level-triggered
+	// Drive/Reverse selection.
+	shiftUp := s.keyStates[keyboard.ShiftUpKey] || s.gamepadShiftUp
+	shiftDown := s.keyStates[keyboard.ShiftDownKey] || s.gamepadShiftDown
+	if shiftUp && !s.prevShiftUp {
+		s.drivetrain.ShiftUp()
 	}
-	if s.keyStates[keyboard.ShiftUpKey] {
-		s.gear = CarGearForward
+	if shiftDown && !s.prevShiftDown {
+		s.drivetrain.ShiftDown()
 	}
+	s.prevShiftUp = shiftUp
+	s.prevShiftDown = shiftDown
 	s.recover = s.keyStates[keyboard.RecoverKey] || s.gamepadRecover
 }
 
@@ -389,6 +427,22 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 
 	groundStates := car.WheelGroundStates()
 
+	// Engine drive: the drivetrain turns the throttle and the
+	// driven wheels' average spin into a torque per driven wheel
+	// (all four wheels are driven, as they were by the direct
+	// drive it replaces). The torque becomes a spin change
+	// through the wheel inertia, the same application the direct
+	// drive used, with the engine and gearbox in between.
+	var spinSum float64
+	for _, axis := range car.Axes() {
+		spinSum += axis.LeftWheel().Velocity() + axis.RightWheel().Velocity()
+	}
+	driveTorque := s.drivetrain.DriveTorque(elapsedSeconds, s.acceleration, spinSum/4.0, 4)
+	// The torque works against the wheels' inertia plus the
+	// engine's rotational inertia reflected through the gear
+	// ratio, so it spins the wheels up slower in low gears.
+	driveDeltaVelocity := driveTorque / s.drivetrain.EffectiveWheelInertia(car.WheelInertia(), 4) * elapsedSeconds
+
 	for axisIndex, axis := range car.Axes() {
 		// TODO: Use Ackermann steering. Needs an additional steering offset (intersection line) parameter.
 		steeringAngle := -axis.MaxSteeringAngle() * dprec.Angle(s.steeringAmount)
@@ -398,13 +452,9 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 		axis.LeftWheel().DirectionSolver().SetPrimaryBodyAxis(direction)
 		axis.RightWheel().DirectionSolver().SetPrimaryBodyAxis(direction)
 
-		// Acceleration
-		var deltaVelocity float64
-		if s.gear == CarGearForward {
-			deltaVelocity = axis.MaxAcceleration() * s.acceleration * elapsedSeconds
-		} else {
-			deltaVelocity = -axis.MaxAcceleration() * s.acceleration * axis.ReverseRatio() * elapsedSeconds
-		}
+		// Acceleration: the drivetrain's per-wheel spin change,
+		// computed once above (the same for every driven wheel).
+		deltaVelocity := driveDeltaVelocity
 
 		leftWheelBody := axis.LeftWheel().Body()
 		rightWheelBody := axis.RightWheel().Body()
