@@ -6,6 +6,7 @@
       "antiRollBarStiffness": 5000.0,
       "coiloverRelaxedLength": 0,
       "corneringStiffness": 7100,
+      "casterAngle": 6,
       "leftHubNode": "FLHub",
       "leftWheelNode": "FLWheel",
       "maxAcceleration": 203,

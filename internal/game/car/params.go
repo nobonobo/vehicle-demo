@@ -140,6 +140,13 @@ type AxisParams struct {
 	CoiloverRelaxedLength float64    `json:"coiloverRelaxedLength"`
 	AntiRollBarStiffness  float64    `json:"antiRollBarStiffness"`
 	CorneringStiffness    float64    `json:"corneringStiffness"`
+	// CasterAngle is the steering axis's caster angle in
+	// degrees. It sets the mechanical trail behind the
+	// steering axis, which turns the front tires' lateral
+	// force into the self-aligning torque the steering
+	// wheel's force feedback reproduces. Only the steered
+	// axle's value is used.
+	CasterAngle           float64    `json:"casterAngle"`
 	MaxSteeringAngle      float64    `json:"maxSteeringAngle"`
 	MaxAcceleration       float64    `json:"maxAcceleration"`
 	MaxBraking            float64    `json:"maxBraking"`
@@ -187,8 +194,9 @@ type GearboxParams struct {
 // gamepad-related under the "gamepad" key, so other input devices
 // can get their own section later.
 type InputParams struct {
-	Keyboard KeyboardParams `json:"keyboard"`
-	Gamepad  GamepadParams  `json:"gamepad"`
+	Keyboard KeyboardParams   `json:"keyboard"`
+	Gamepad  GamepadParams    `json:"gamepad"`
+	Wheel    WheelInputParams `json:"wheel"`
 }
 
 // KeyboardParams are the keyboard response speeds (per second) and
@@ -309,6 +317,7 @@ func DefaultVehicleParams() VehicleParams {
 				CoiloverRelaxedLength: 0.0,
 				AntiRollBarStiffness:  0.0,
 				CorneringStiffness:    5000.0,
+				CasterAngle:           6.0,
 				MaxSteeringAngle:      45.0,
 				MaxAcceleration:       145 * 1.4,
 				MaxBraking:            250 * 1.5,
@@ -416,6 +425,10 @@ func DefaultInputParams() InputParams {
 			Enabled:    true,
 			Deadzone:   0.08,
 			SlipRumble: 0.8,
+		},
+		Wheel: WheelInputParams{
+			FFBStrength:  0.1,
+			FFBMaxTorque: 45,
 		},
 	}
 }
@@ -527,6 +540,9 @@ func (p VehicleParams) Validate() error {
 		if axis.CorneringStiffness < 0 {
 			return fmt.Errorf("axes[%d].corneringStiffness must not be negative, got %v", i, axis.CorneringStiffness)
 		}
+		if axis.CasterAngle < 0 || axis.CasterAngle > 20 {
+			return fmt.Errorf("axes[%d].casterAngle must be in [0, 20], got %v", i, axis.CasterAngle)
+		}
 		if axis.MaxAcceleration < 0 {
 			return fmt.Errorf("axes[%d].maxAcceleration must not be negative, got %v", i, axis.MaxAcceleration)
 		}
@@ -589,7 +605,32 @@ func (p InputParams) Validate() error {
 	if err := p.Keyboard.Validate(); err != nil {
 		return err
 	}
-	return p.Gamepad.Validate()
+	if err := p.Gamepad.Validate(); err != nil {
+		return err
+	}
+	return p.Wheel.Validate()
+}
+
+// WheelInputParams is the steering wheel's force
+// feedback setup. FFBStrength scales the force (0..1,
+// 0 turns the effect off); FFBMaxTorque is the steering
+// aligning torque in N·m (at the road wheels, see
+// Car.SteeringAlignTorque) that maps to full force.
+type WheelInputParams struct {
+	FFBStrength  float64 `json:"ffbStrength"`
+	FFBMaxTorque float64 `json:"ffbMaxTorque"`
+}
+
+// Validate rejects wheel values the force feedback
+// handling cannot use.
+func (p WheelInputParams) Validate() error {
+	if p.FFBStrength < 0 || p.FFBStrength > 1 {
+		return fmt.Errorf("wheel ffbStrength must be in [0, 1], got %v", p.FFBStrength)
+	}
+	if p.FFBMaxTorque <= 0 || p.FFBMaxTorque > 500 {
+		return fmt.Errorf("wheel ffbMaxTorque must be in (0, 500], got %v", p.FFBMaxTorque)
+	}
+	return nil
 }
 
 // Validate rejects gamepad values the gamepad handling cannot use.

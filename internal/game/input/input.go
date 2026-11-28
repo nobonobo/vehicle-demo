@@ -50,6 +50,7 @@ import (
 	"github.com/nobonobo/inputkit/devices"
 	"github.com/nobonobo/inputkit/gamepad"
 	"github.com/nobonobo/inputkit/keyboard"
+	"github.com/nobonobo/inputkit/mouse"
 )
 
 // Value names in the engine definition.
@@ -96,10 +97,18 @@ type Provider struct {
 	// input log can attribute keyboard-sourced values.
 	kb *keyboard.Tracker
 
+	// The driving engine's mouse tracker. No value is
+	// bound to the mouse; the tracker exists so the
+	// provider can tell whether the mouse is in use
+	// (see otherSourcesSignificant).
+	ms *mouse.Tracker
+
 	speeds         Speeds
 	gamepadEnabled bool
 	deadzone       float64
 	slipRumble     float64
+	ffbStrength    float64
+	ffbMaxTorque   float64
 
 	// The wiring (value -> source pairs) in effect: the
 	// content of params/mapping.json when it was loaded,
@@ -124,6 +133,18 @@ type Provider struct {
 	// are not resent every step.
 	rumbleStrong, rumbleWeak         float64
 	rumbleSentStrong, rumbleSentWeak float32
+
+	// Wheel force-feedback state: the level last sent to
+	// the steering wheel, so steady levels are not resent
+	// every step.
+	ffbSent float32
+	// TEMP DEBUG (FFB diagnosis): the last torque the
+	// car produced, the wheel's own Active reading and
+	// the last SetRumble error, for the play screen's
+	// input log.
+	ffbTorque float64
+	ffbActive bool
+	ffbErr    string
 
 	wheel wheelTracker
 	stick stickTracker
@@ -205,6 +226,7 @@ func New() *Provider {
 	}
 	p.engine = inputkit.New(inputkit.Definition{Values: defs})
 	p.kb = attachEngineKeyboard(p.engine)
+	p.ms = attachEngineMouse(p.engine)
 	p.ui = newUIControls(p)
 	p.registerWheel()
 	p.registerStick()
@@ -217,10 +239,12 @@ func New() *Provider {
 // params: the keyboard speeds become ramp times, the
 // gamepad deadzone is applied to the stick binding, and a
 // disabled gamepad is detached (and stays detached).
-func (p *Provider) ApplyParams(speeds Speeds, gamepadEnabled bool, deadzone, slipRumble float64) {
+func (p *Provider) ApplyParams(speeds Speeds, gamepadEnabled bool, deadzone, slipRumble, ffbStrength, ffbMaxTorque float64) {
 	p.speeds = speeds
 	p.deadzone = deadzone
 	p.slipRumble = slipRumble
+	p.ffbStrength = ffbStrength
+	p.ffbMaxTorque = ffbMaxTorque
 	if p.gamepadEnabled && !gamepadEnabled {
 		p.detachPad()
 	}
@@ -424,6 +448,15 @@ func (p *Provider) PadAttached() bool {
 	return p.pad != nil && p.pad.Connected()
 }
 
+// FFBDebug returns the last force-feedback state for
+// the input log (TEMP DEBUG): the wheel's own Active
+// reading, the torque the car produced (N·m), the
+// level last sent to the wheel (0 while gated off) and
+// the last send error, if any.
+func (p *Provider) FFBDebug() (active bool, torque, sent float64, err string) {
+	return p.ffbActive, p.ffbTorque, float64(p.ffbSent), p.ffbErr
+}
+
 // RecoverDebug returns the resolved recover value with
 // its two sources split out — the keyboard's R key and the
 // gamepad's Y button — for the input log's investigation
@@ -450,6 +483,8 @@ const slipRumbleWeakMix = 0.7
 // foreground application, as far as the platform hook
 // knows (see the defocused field).
 func (p *Provider) windowFocused() bool { return !p.defocused.Load() }
+
+
 
 // SlipRumble drives the gamepad's rumble from the
 // tire-slip level (0..1, the same signal that feeds the
@@ -491,6 +526,101 @@ func (p *Provider) SlipRumble(elapsedSeconds, level float64) {
 func (p *Provider) StopSlipRumble() {
 	p.rumbleStrong, p.rumbleWeak = 0, 0
 	p.sendRumble()
+}
+
+// otherSourcesSignificant reports whether another input
+// source is in use, as the veto the steering wheel's
+// Active is registered with (see reconcileWheel): while
+// any of the keyboard, the mouse or the gamepad reads
+// Active — operated within the last few seconds, with a
+// control still held counting as operating — the wheel
+// does not count as the device in use, so its force
+// feedback stays off. Once none of them has been
+// operated for a while, the veto lifts.
+func (p *Provider) otherSourcesSignificant() bool {
+	if p.kb != nil && p.kb.Active() {
+		return true
+	}
+	if p.ms != nil && p.ms.Active() {
+		return true
+	}
+	if p.pad != nil && p.pad.Active() {
+		return true
+	}
+	return false
+}
+
+// ffbDeadband is how far the wheel's force level may lag
+// the target before an update is sent; a zero target is
+// always sent, so the force never lingers.
+const ffbDeadband = 0.01
+
+// ffbSign maps the model's aligning torque onto the
+// wheel's force direction: the device's positive force
+// pushes the steering in the model's negative direction,
+// so the sign is flipped here, at the device boundary
+// (confirmed reversed on the real wheel, 2026-11-29).
+const ffbSign = -1
+
+// WheelForce drives the DIY steering wheel's force
+// feedback from the car's steering aligning torque, in
+// N·m at the road wheels (see Car.SteeringAlignTorque).
+// The torque is normalized by input.json's
+// wheel.ffbMaxTorque and scaled by wheel.ffbStrength,
+// then applied as a constant force on the wheel (the
+// device sums its force axes into the one steering
+// motor). Call it once per fixed step while playing.
+//
+// The wheel is driven only while the wheel itself is
+// the active device. Its Active is its own report
+// stream, vetoed while another source carries
+// significant values (see otherSourcesSignificant and
+// the wheel's SetSuppressActive registration): a wheel
+// nobody is operating gets no force, and neither does
+// one whose user is busy on the keyboard, the mouse or
+// the gamepad. The force stops at once when the wheel
+// goes inactive or is detached, the strength is 0 or
+// the window is defocused; StopWheelForce covers the
+// stops the caller owns (the pause menu, the scene
+// exit, defocus — see the window hook).
+func (p *Provider) WheelForce(torque float64) {
+	p.ffbTorque = torque // TEMP DEBUG
+	if !p.wheelAttached() || !p.windowFocused() || p.ffbStrength <= 0 || p.ffbMaxTorque <= 0 {
+		p.StopWheelForce()
+		return
+	}
+	dev := p.engine.Device(p.wheelName)
+	p.ffbActive = dev != nil && dev.Active() // TEMP DEBUG
+	if dev == nil || !p.ffbActive {
+		p.StopWheelForce()
+		return
+	}
+	v := float32(min(max(torque/p.ffbMaxTorque, -1), 1) * p.ffbStrength * ffbSign)
+	if v == p.ffbSent {
+		return
+	}
+	if v != 0 && math.Abs(float64(v-p.ffbSent)) < ffbDeadband {
+		return
+	}
+	if err := dev.SetRumble(v, 0); err != nil {
+		p.ffbErr = err.Error() // TEMP DEBUG
+		return
+	}
+	p.ffbErr = ""
+	p.ffbSent = v
+}
+
+// StopWheelForce zeroes the steering wheel's force
+// feedback at once. Safe to call when no force is
+// running (it sends nothing then).
+func (p *Provider) StopWheelForce() {
+	if p.ffbSent == 0 {
+		return
+	}
+	p.ffbSent = 0
+	if dev := p.engine.Device(p.wheelName); dev != nil {
+		_ = dev.SetRumble(0, 0)
+	}
 }
 
 func (p *Provider) sendRumble() {

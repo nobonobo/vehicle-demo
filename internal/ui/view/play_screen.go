@@ -168,6 +168,7 @@ func (c *playScreenComponent) OnDelete() {
 	}
 	if c.input != nil {
 		c.input.StopSlipRumble()
+		c.input.StopWheelForce()
 	}
 	if c.playScene != nil {
 		c.playScene.Session = nil
@@ -266,6 +267,7 @@ func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	}
 	if c.input != nil {
 		c.input.SlipRumble(elapsedSeconds, c.carSystem.SlipSoundLevel())
+		c.input.WheelForce(c.carSystem.SteeringTorque())
 	}
 	c.cameraController.Update()
 	if c.skidMarkSystem != nil {
@@ -422,6 +424,7 @@ func (c *playScreenComponent) setMenuOpen(open bool) {
 	}
 	if open && c.input != nil {
 		c.input.StopSlipRumble()
+		c.input.StopWheelForce()
 	}
 	c.Invalidate()
 }
@@ -824,7 +827,8 @@ func applyInputParams(provider *input.Provider, params car.InputParams) {
 		Deceleration:    params.Keyboard.DecelerationChangeSpeed,
 		Steering:        params.Keyboard.SteeringChangeSpeed,
 		SteeringRestore: params.Keyboard.SteeringRestoreSpeed,
-	}, params.Gamepad.Enabled, params.Gamepad.Deadzone, params.Gamepad.SlipRumble)
+	}, params.Gamepad.Enabled, params.Gamepad.Deadzone, params.Gamepad.SlipRumble,
+		params.Wheel.FFBStrength, params.Wheel.FFBMaxTorque)
 }
 
 // maybeLogInput writes one input sample every 0.2 s to
@@ -871,8 +875,17 @@ func (c *playScreenComponent) maybeLogInput(elapsedSeconds float64) {
 		r, k, y := c.input.RecoverDebug()
 		rec, kbR, padY = boolToInt(r), boolToInt(k), boolToInt(y)
 	}
-	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f rec=%d kbR=%d padY=%d\n",
-		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed, rec, kbR, padY)
+	ffbA, ffbTq, ffbSent, ffbErr := 0, 0.0, 0.0, ""
+	if c.input != nil {
+		a, tq, sn, e := c.input.FFBDebug()
+		ffbA, ffbTq, ffbSent, ffbErr = boolToInt(a), tq, sn, e
+	}
+	str, yaw, slF, slR, stL, stR, fcL, fcR := 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+	if c.carSystem != nil {
+		str, yaw, slF, slR, stL, stR, fcL, fcR = c.carSystem.DebugSlip()
+	}
+	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f rec=%d kbR=%d padY=%d ffbA=%d ffbTq=%.2f ffbSent=%.3f ffbErr=%q str=%.2f yaw=%.2f slF=%.2f slR=%.2f stL=%.1f stR=%.1f fcL=%.0f fcR=%.0f\n",
+		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed, rec, kbR, padY, ffbA, ffbTq, ffbSent, ffbErr, str, yaw, slF, slR, stL, stR, fcL, fcR)
 }
 
 // Input log next to the executable, falling back to the working

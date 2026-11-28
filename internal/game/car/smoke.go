@@ -37,8 +37,8 @@ const (
 	smokeRiseSpeed   = 0.5   // m/s upward drift (slow, leisurely)
 	smokeSpawnHeight = 0.5   // metres above the ground
 	smokeWheelMaxY   = 0.6   // only emit while the wheel is near the ground
-	smokeSlipDead    = 0.5   // m/s of slip speed below which nothing emits
-	smokeSlipRamp    = 5.0   // m/s of slip speed from the dead zone to full smoke
+	smokePowerDead   = 400.0  // W of frictional power below which nothing emits
+	smokePowerRamp   = 2600.0 // W of frictional power from the dead zone to full smoke
 )
 
 // smokeHideY is where idle puffs are parked: far below the terrain
@@ -145,17 +145,7 @@ func (s *SmokeSystem) ActiveCount() int {
 // has its own accumulator so the emission rate follows its slip.
 func (s *SmokeSystem) emit(elapsedSeconds float64) {
 	car := s.car
-	chassisBody := car.Chassis().Body()
-	chassisRot := chassisBody.Rotation()
-	forward := dprec.QuatVec3Rotation(chassisRot, dprec.NewVec3(0, 0, 1))
-	right := dprec.QuatVec3Rotation(chassisRot, dprec.NewVec3(1, 0, 0))
-
-	// Lateral slip velocity: when the car slides sideways the
-	// tires scrub even if no single wheel is spinning, so a
-	// sideways slide smokes from all four wheels.
-	latSlip := dprec.Vec3Dot(chassisBody.Velocity(), right)
-
-	radius := car.WheelRadius()
+	axes := car.Axes()
 	for i, wheel := range s.wheels {
 		wheelPos := wheel.Body().Position()
 		if wheelPos.Y > smokeWheelMaxY {
@@ -163,9 +153,7 @@ func (s *SmokeSystem) emit(elapsedSeconds float64) {
 			s.emitAccum[i] = 0
 			continue
 		}
-		fwdSpeed := dprec.Vec3Dot(wheel.Body().Velocity(), forward)
-		longSlip := wheel.Velocity()*radius - fwdSpeed
-		intensity := smokeIntensity(longSlip, latSlip)
+		intensity := slipPowerIntensity(wheelSlipPower(wheel, axes[i/2].tireSolvers[i%2], car))
 		if intensity <= 0 {
 			s.emitAccum[i] = 0
 			continue
@@ -178,18 +166,68 @@ func (s *SmokeSystem) emit(elapsedSeconds float64) {
 	}
 }
 
-// smokeIntensity rates how hard a tire is scrubbing from its
-// slip velocity: the velocity of the tire surface relative to
-// the ground at the contact patch, combining the longitudinal
-// component (surface speed minus forward speed) and the lateral
-// component (sideways slide). Smoke comes from frictional heat,
-// which scales with the slip speed itself, not with a slip
-// ratio: a ratio reads high for a gentle scrub at crawling
-// speed and smoked unnaturally, so the intensity is zero below
-// smokeSlipDead and ramps up to full over smokeSlipRamp.
-func smokeIntensity(longSlip, latSlip float64) float64 {
-	slipSpeed := math.Sqrt(longSlip*longSlip + latSlip*latSlip)
-	return math.Min(math.Max((slipSpeed-smokeSlipDead)/smokeSlipRamp, 0), 1)
+// wheelSlipVelocities returns a wheel's slip velocity in the
+// wheel's own frame: the longitudinal component (tire surface
+// speed minus the wheel centre's speed along its rolling
+// direction) and the lateral component (the centre's speed
+// along the axle). Measuring per wheel, in its own frame,
+// keeps the steering geometry out of the reading: a wheel
+// rolling around a turn centre reads zero however far it is
+// steered, where the chassis frame would charge it the
+// difference between its path speed and the car's forward
+// speed (over 2 m/s of phantom slip at full lock). A genuine
+// sideways slide still registers, as each wheel's own
+// sideways speed.
+func wheelSlipVelocities(wheel *Wheel, radius float64) (longSlip, latSlip float64) {
+	body := wheel.Body()
+	axle := body.Rotation().OrientationX()
+	forward := dprec.Vec3Cross(axle, dprec.BasisYVec3())
+	if dprec.Vec3Dot(forward, forward) < 1e-6 {
+		return 0, 0
+	}
+	forward = dprec.UnitVec3(forward)
+	velocity := body.Velocity()
+	longSlip = wheel.Velocity()*radius - dprec.Vec3Dot(velocity, forward)
+	latSlip = dprec.Vec3Dot(velocity, axle)
+	return longSlip, latSlip
+}
+
+// wheelSlipPower returns the frictional power a wheel's
+// contact patch dissipates, in watts: the longitudinal
+// road-load force times the longitudinal slip velocity,
+// plus the lateral tire force times the lateral slip
+// velocity. Slip velocity alone is not heat — a tire
+// scrubbing gently under a light load barely warms up
+// however fast it slides — so the smoke and the slip
+// sound key on the power, and low-energy scrubbing at
+// parking speeds stays quiet. The longitudinal force is
+// the road load's force law (see applyRoadLoad) without
+// its relaxation lag, which a measure does not need; its
+// load factor is recovered from the lateral solver's
+// friction cap, which the same step's load set.
+func wheelSlipPower(wheel *Wheel, tire *TireSolver, car *Car) float64 {
+	params := car.params.Wheels
+	longSlip, latSlip := wheelSlipVelocities(wheel, params.Radius)
+	loadFactor := 0.0
+	if params.Friction > 0 {
+		if staticLoad := car.StaticWheelLoad(); staticLoad > 0 {
+			loadFactor = tire.MaxForce() / (params.Friction * staticLoad)
+		}
+	}
+	longForce := params.RoadLoadStiffness * loadFactor * longSlip
+	if cap := tire.MaxForce(); longForce > cap {
+		longForce = cap
+	} else if longForce < -cap {
+		longForce = -cap
+	}
+	return math.Abs(longForce*longSlip) + math.Abs(tire.Force()*latSlip)
+}
+
+// slipPowerIntensity rates a wheel's frictional power as
+// a 0..1 intensity: zero below smokePowerDead and ramping
+// to full over smokePowerRamp.
+func slipPowerIntensity(power float64) float64 {
+	return math.Min(math.Max((power-smokePowerDead)/smokePowerRamp, 0), 1)
 }
 
 func (s *SmokeSystem) spawn(wheelPos dprec.Vec3) {

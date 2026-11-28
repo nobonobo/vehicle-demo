@@ -87,6 +87,18 @@ type CarSystem struct {
 	// slipLevel is how hard the tires scrubbed in the last
 	// updateCar step, 0 to 1, for the slip sound.
 	slipLevel float64
+	// roadForce holds each wheel's relaxed road-load force
+	// (see applyRoadLoad), indexed like groundStates.
+	roadForce [8]float64
+	// TEMP DEBUG (low-speed slip diagnosis): per-axle
+	// slip levels and the chassis yaw rate from the last
+	// updateCar step, for the play screen's input log.
+	slipAxle [2]float64
+	yawRate  float64
+	// TEMP DEBUG: the front wheels' actual steer angles
+	// (degrees, chassis frame) and lateral tire forces.
+	steerDeg [2]float64
+	tireForce [2]float64
 	recover   bool
 	lightsOn  bool
 
@@ -147,11 +159,28 @@ func (s *CarSystem) EngineRPM() float64 {
 
 // SlipSoundLevel returns how hard the tires are scrubbing, 0 to
 // 1, for the slip sound: the loudest grounded wheel's level from
-// the last updateCar step, on the same slip-speed measure the
-// tire smoke uses (see smokeIntensity), so the sound and the
-// smoke agree about what counts as a slide.
+// the last updateCar step, on the same frictional-power measure
+// the tire smoke uses (see slipPowerIntensity), so the sound and
+// the smoke agree about what counts as a slide.
 func (s *CarSystem) SlipSoundLevel() float64 {
 	return s.slipLevel
+}
+
+// DebugSlip returns steering, yaw rate, per-axle slip
+// levels and the front wheels' steer angles and tire
+// forces from the last updateCar step (TEMP DEBUG, for
+// the play screen's input log).
+func (s *CarSystem) DebugSlip() (steering, yaw, slipFront, slipRear, steerL, steerR, forceL, forceR float64) {
+	return s.steeringAmount, s.yawRate, s.slipAxle[0], s.slipAxle[1],
+		s.steerDeg[0], s.steerDeg[1], s.tireForce[0], s.tireForce[1]
+}
+
+// SteeringTorque returns the front tires' self-aligning
+// torque in N·m at the road wheels (see
+// Car.SteeringAlignTorque), for the steering wheel's
+// force feedback.
+func (s *CarSystem) SteeringTorque() float64 {
+	return s.car.SteeringAlignTorque()
 }
 
 // MaxEngineRPM returns the engine's redline speed in revolutions
@@ -191,6 +220,7 @@ func (s *CarSystem) Reset() {
 	s.rearDriveCut = false
 	s.rearCutHold = 0
 	s.slipLevel = 0
+	s.roadForce = [8]float64{}
 	s.drivetrain.Reset()
 	s.prevShiftUp = false
 	s.prevShiftDown = false
@@ -399,14 +429,30 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 	}
 	driveDeltaVelocity := driveTorque / driveInertia * elapsedSeconds
 
-	for axisIndex, axis := range car.Axes() {
-		// TODO: Use Ackermann steering. Needs an additional steering offset (intersection line) parameter.
-		steeringAngle := -axis.MaxSteeringAngle() * dprec.Angle(s.steeringAmount)
-		steeringQuat := dprec.RotationQuat(steeringAngle, dprec.BasisYVec3())
-		direction := dprec.QuatVec3Rotation(steeringQuat, dprec.BasisXVec3())
+	// The wheelbase the Ackermann geometry needs: the
+	// distance between the two axles (the steered axle's
+	// wheels are aimed around a centre on the other axle's
+	// line). Zero when the car has not got exactly two
+	// axles, which keeps the plain equal-angle steering.
+	wheelbase := 0.0
+	if carAxes := car.Axes(); len(carAxes) == 2 {
+		wheelbase = math.Abs(carAxes[0].PositionZ() - carAxes[1].PositionZ())
+	}
 
-		axis.LeftWheel().DirectionSolver().SetPrimaryBodyAxis(direction)
-		axis.RightWheel().DirectionSolver().SetPrimaryBodyAxis(direction)
+	for axisIndex, axis := range car.Axes() {
+		steeringAngle := -axis.MaxSteeringAngle() * dprec.Angle(s.steeringAmount)
+		// Ackermann steering: the inner wheel steers more
+		// than the outer, so both roll around the same turn
+		// centre instead of scrubbing sideways in tight
+		// turns (see ackermannSteer). The left wheel sits
+		// at +track/2, the right at −track/2.
+		leftAngle := ackermannSteer(steeringAngle, wheelbase, axis.TrackWidth()/2)
+		rightAngle := ackermannSteer(steeringAngle, wheelbase, -axis.TrackWidth()/2)
+		leftQuat := dprec.RotationQuat(leftAngle, dprec.BasisYVec3())
+		rightQuat := dprec.RotationQuat(rightAngle, dprec.BasisYVec3())
+
+		axis.LeftWheel().DirectionSolver().SetPrimaryBodyAxis(dprec.QuatVec3Rotation(leftQuat, dprec.BasisXVec3()))
+		axis.RightWheel().DirectionSolver().SetPrimaryBodyAxis(dprec.QuatVec3Rotation(rightQuat, dprec.BasisXVec3()))
 
 		// Acceleration: the drivetrain's per-wheel spin change,
 		// computed once above (the same for every driven wheel).
@@ -487,8 +533,8 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 		if s.rearDriveCut && axisIndex == len(axes)-1 {
 			reactionInertia = car.WheelInertia()
 		}
-		s.applyRoadLoad(axis.LeftWheel(), groundStates[axisIndex*2], reactionInertia, elapsedSeconds)
-		s.applyRoadLoad(axis.RightWheel(), groundStates[axisIndex*2+1], reactionInertia, elapsedSeconds)
+		s.applyRoadLoad(axis.LeftWheel(), groundStates[axisIndex*2], reactionInertia, elapsedSeconds, &s.roadForce[axisIndex*2])
+		s.applyRoadLoad(axis.RightWheel(), groundStates[axisIndex*2+1], reactionInertia, elapsedSeconds, &s.roadForce[axisIndex*2+1])
 	}
 
 	// Handbrake (side brake): the rear axle only, and no ABS
@@ -513,29 +559,49 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 		}
 	}
 
-	// Slip level for the slip sound: the same slip-speed measure
-	// as the tire smoke (smokeIntensity), over the grounded
-	// wheels; the loudest wheel sets the level.
+	// Slip level for the slip sound: the same frictional-power
+	// measure as the tire smoke (slipPowerIntensity), over the
+	// grounded wheels; the loudest wheel sets the level.
 	s.slipLevel = 0
+	s.slipAxle = [2]float64{} // TEMP DEBUG
 	{
 		forward := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(0.0, 0.0, 1.0))
 		right := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(1.0, 0.0, 0.0))
-		latSlip := dprec.Vec3Dot(chassisBody.Velocity(), right)
-		radius := car.WheelRadius()
+		up := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(0.0, 1.0, 0.0))
+		s.yawRate = dprec.Vec3Dot(chassisBody.AngularVelocity(), up) // TEMP DEBUG
+		// TEMP DEBUG: front wheels' actual steer angles
+		// and lateral forces.
+		if axes := car.Axes(); len(axes) > 0 {
+			front := axes[0]
+			for side, wheel := range []*Wheel{front.LeftWheel(), front.RightWheel()} {
+				axleW := wheel.Body().Rotation().OrientationX()
+				fw := dprec.Vec3Cross(axleW, up)
+				s.steerDeg[side] = math.Atan2(dprec.Vec3Dot(fw, right), dprec.Vec3Dot(fw, forward)) * 180 / math.Pi
+				s.tireForce[side] = front.tireSolvers[side].Force()
+			}
+		}
 		for axisIndex, axis := range car.Axes() {
 			for side, wheel := range []*Wheel{axis.LeftWheel(), axis.RightWheel()} {
 				if !groundStates[axisIndex*2+side].Contact {
 					continue
 				}
-				fwdSpeed := dprec.Vec3Dot(wheel.Body().Velocity(), forward)
-				longSlip := wheel.Velocity()*radius - fwdSpeed
-				if level := smokeIntensity(longSlip, latSlip); level > s.slipLevel {
+				level := slipPowerIntensity(wheelSlipPower(wheel, axis.tireSolvers[side], car))
+				if level > s.slipLevel {
 					s.slipLevel = level
+				}
+				if axisIndex < len(s.slipAxle) { // TEMP DEBUG
+					if level > s.slipAxle[axisIndex] {
+						s.slipAxle[axisIndex] = level
+					}
 				}
 			}
 		}
 	}
 }
+
+// roadLoadRelaxSeconds is the lag over which the road-load
+// force builds towards its target (see applyRoadLoad).
+const roadLoadRelaxSeconds = 0.08
 
 // applyRoadLoad applies the road's longitudinal tire force
 // to one wheel and, as its pair, to the car. The force is
@@ -566,10 +632,22 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 // would find its equilibrium slip where the small reaction
 // balances the drive, and most of the engine's torque would
 // go into holding that slip instead of pushing the car.
-func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, inertia float64, elapsedSeconds float64) {
+//
+// The applied force relaxes towards its target over
+// roadLoadRelaxSeconds instead of snapping to it (a real
+// tire's force also builds over a rolling distance). The
+// snap fed a ~2.5 Hz shimmy at full steering lock, where
+// the steered wheels' rolling directions point largely
+// sideways and their reaction pushes the chassis laterally
+// through the suspension: the lag takes the gain out of
+// that loop at the shimmy frequency while leaving the
+// steady force — and so the launch feel and the driven
+// wheels' steady slip error — unchanged.
+func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, inertia float64, elapsedSeconds float64, forceState *float64) {
 	wheels := s.car.params.Wheels
 	stiffness := wheels.RoadLoadStiffness
 	if stiffness <= 0 || !ground.Contact || ground.LoadFactor <= 0 {
+		*forceState = 0
 		return
 	}
 	body := wheel.Body()
@@ -578,6 +656,7 @@ func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, inertia
 	// same convention as the lateral tire model.
 	forward := dprec.Vec3Cross(axle, dprec.BasisYVec3())
 	if dprec.Vec3Dot(forward, forward) < 1e-6 {
+		*forceState = 0
 		return
 	}
 	forward = dprec.UnitVec3(forward)
@@ -591,6 +670,12 @@ func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, inertia
 	} else if force < -maxForce {
 		force = -maxForce
 	}
+	blend := elapsedSeconds / roadLoadRelaxSeconds
+	if blend > 1 {
+		blend = 1
+	}
+	*forceState += (force - *forceState) * blend
+	force = *forceState
 	deltaSpin := -force * wheels.Radius / inertia * elapsedSeconds
 	body.SetAngularVelocity(dprec.Vec3Sum(
 		body.AngularVelocity(),

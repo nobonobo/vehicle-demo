@@ -348,6 +348,8 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 
 		axes = append(axes, &Axis{
 			positionY:          axisDef.position.Y,
+			positionZ:          axisDef.position.Z,
+			trackWidth:         axisDef.width,
 			centerOfMass:       com,
 			maxSteeringAngle:   axisDef.maxSteeringAngle,
 			maxAcceleration:    axisDef.maxAcceleration,
@@ -535,6 +537,73 @@ const restTravelFraction = 0.69
 // hubs), in kilograms.
 func (c *Car) TotalMass() float64 {
 	return c.params.Chassis.Mass + 4.0*(c.params.Wheels.Mass+c.params.Hubs.Mass)
+}
+
+// pneumaticTrailBase is a tire's pneumatic trail at zero
+// lateral force, in metres: the lateral force acts behind
+// the contact patch's centre, and the offset shrinks as
+// the force approaches the friction limit (the patch's
+// rear gives up first), which is what makes a real car's
+// steering go light at the limit.
+const pneumaticTrailBase = 0.03
+
+// alignTorque returns one steered wheel's self-aligning
+// torque contribution, in N·m about the (near-vertical)
+// steering axis: the tire's lateral force acting through
+// the total trail — the mechanical trail the caster angle
+// leaves behind the steering axis (wheel radius ×
+// tan(caster)) plus the pneumatic trail, which fades to
+// zero as the force saturates. The sign follows from the
+// solver's own frame (the moment about the up axis is
+// -trail × the force along the axle, whichever way the
+// axle points), so a force that centres the tire produces
+// a torque that centres the steering.
+func alignTorque(force, maxForce, wheelRadius, casterDeg float64) float64 {
+	trail := wheelRadius * math.Tan(casterDeg*math.Pi/180)
+	pneumatic := pneumaticTrailBase
+	if maxForce > 0 {
+		pneumatic *= max(0, 1-math.Abs(force)/maxForce)
+	}
+	return -force * (trail + pneumatic)
+}
+
+// ackermannSteer returns one wheel's steer angle under
+// Ackermann geometry: the wheels' rolling axes all meet
+// on the reference axle's line, so the inner wheel steers
+// more than the outer and neither scrubs sideways in a
+// tight turn. delta is the axle-centre (bicycle-model)
+// steer angle; wheelbase is the distance to the reference
+// (unsteered) axle; lateral is the wheel's signed offset
+// from the axle centre along the lateral axis, positive
+// on the side the turn centre lies for a positive delta
+// (here: the left wheel is at +track/2). A zero delta (or
+// no wheelbase) steers every wheel by delta itself.
+func ackermannSteer(delta dprec.Angle, wheelbase, lateral float64) dprec.Angle {
+	if delta == 0 || wheelbase <= 0 {
+		return delta
+	}
+	r := wheelbase / math.Tan(float64(delta))
+	return dprec.Angle(math.Atan(wheelbase / (r - lateral)))
+}
+
+// SteeringAlignTorque returns the steered axle's total
+// self-aligning torque, in N·m at the road wheels, from
+// the lateral forces the last physics step applied (see
+// TireSolver.Force). It is the signal the steering
+// wheel's force feedback reproduces. Zero at a standstill
+// (the tire model applies no force there).
+func (c *Car) SteeringAlignTorque() float64 {
+	total := 0.0
+	for i, axisParams := range c.params.Axes {
+		if axisParams.MaxSteeringAngle <= 0 || i >= len(c.axes) {
+			continue
+		}
+		for _, solver := range c.axes[i].tireSolvers {
+			total += alignTorque(solver.Force(), solver.MaxForce(),
+				c.params.Wheels.Radius, axisParams.CasterAngle)
+		}
+	}
+	return total
 }
 
 // StaticWheelLoad returns the static load on one wheel (the
@@ -801,6 +870,8 @@ func (c *Chassis) StopLights() []hierarchy.NodeHandle {
 
 type Axis struct {
 	positionY          float64
+	positionZ          float64
+	trackWidth         float64
 	centerOfMass       dprec.Vec3
 	maxSteeringAngle   dprec.Angle
 	maxAcceleration    float64
@@ -853,6 +924,21 @@ func (a *Axis) applyParams(params AxisParams, wheels WheelParams, hubs HubParams
 
 func (a *Axis) MaxSteeringAngle() dprec.Angle {
 	return a.maxSteeringAngle
+}
+
+// PositionZ returns the axle's longitudinal position in
+// the model frame; the distance between the two axles'
+// positions is the wheelbase the Ackermann geometry
+// needs.
+func (a *Axis) PositionZ() float64 {
+	return a.positionZ
+}
+
+// TrackWidth returns the distance between the axle's two
+// wheels; the wheels sit at ±TrackWidth/2 from the centre
+// (the left wheel on the positive side).
+func (a *Axis) TrackWidth() float64 {
+	return a.trackWidth
 }
 
 func (a *Axis) MaxAcceleration() float64 {

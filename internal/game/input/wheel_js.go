@@ -12,3 +12,7 @@ type wheelTracker struct{}
 func (p *Provider) registerWheel() {}
 
 func (p *Provider) reconcileWheel() {}
+
+// wheelAttached reports whether the DIY steering wheel
+// is currently attached: never, on the web build.
+func (p *Provider) wheelAttached() bool { return false }
