@@ -47,6 +47,12 @@ var (
 // owner, 0 for a top-level window of the game.
 const gwOwner = 4
 
+// wmActivateApp is the window message sent when a window
+// belonging to another process becomes active or inactive:
+// wParam is nonzero while the application is being
+// activated, zero while it is being deactivated.
+const wmActivateApp = 0x001c
+
 // serviceRawInput installs the raw-input port on the game
 // window: it registers Raw Input against the window and
 // subclasses the window procedure so the window's
@@ -81,7 +87,18 @@ func (p *Provider) serviceRawInput() {
 		slog.Warn("input: raw input unavailable", "error", err)
 		return
 	}
-	if !installSubclass(hwnd, port) {
+	if !installSubclass(hwnd, port, func(active bool) {
+		p.defocused.Store(!active)
+		if !active {
+			// Stop the slip rumble on the spot, not at
+			// the next game step: if the loop idles
+			// while defocused, the motors must not be
+			// left running. This runs on the window's
+			// thread — the game's main thread — so it
+			// cannot race the game loop.
+			p.StopSlipRumble()
+		}
+	}) {
 		slog.Warn("input: could not subclass the game window; keyboard unavailable")
 		_ = port.Close()
 		return
@@ -122,22 +139,28 @@ func findGameWindow() uintptr {
 }
 
 // The subclass: the port the window's messages are
-// forwarded to. The procedure runs on the window's thread
-// (lacking's main thread); it only forwards and chains —
-// the port's decoding is fast and does no I/O, and the
-// device-change handler just sets a flag the game loop
-// consumes. There is one game window and one provider, so
-// the port is a package-level slot.
+// forwarded to, plus the activation handler the window's
+// WM_ACTIVATEAPP messages feed. The procedure runs on the
+// window's thread (lacking's main thread); it only
+// forwards and chains — the port's decoding is fast and
+// does no I/O, and the handlers just set flags the game
+// loop consumes. There is one game window and one
+// provider, so the slots are package-level.
 var (
 	subclassPort = struct {
 		sync.Mutex
-		port *rawinput.Port
+		port       *rawinput.Port
+		onActivate func(bool)
 	}{}
 	subclassProc = sync.OnceValue(func() uintptr {
 		return syscall.NewCallback(func(hwnd, msg, wParam, lParam, _, _ uintptr) uintptr {
 			subclassPort.Lock()
 			port := subclassPort.port
+			onActivate := subclassPort.onActivate
 			subclassPort.Unlock()
+			if msg == wmActivateApp && onActivate != nil {
+				onActivate(wParam != 0)
+			}
 			if port != nil {
 				port.HandleMessage(uint32(msg), wParam, lParam)
 			}
@@ -147,9 +170,10 @@ var (
 	})
 )
 
-func installSubclass(hwnd uintptr, port *rawinput.Port) bool {
+func installSubclass(hwnd uintptr, port *rawinput.Port, onActivate func(bool)) bool {
 	subclassPort.Lock()
 	subclassPort.port = port
+	subclassPort.onActivate = onActivate
 	subclassPort.Unlock()
 	ret, _, _ := procSetWindowSubclass.Call(hwnd, subclassProc(), 1, 0)
 	return ret != 0

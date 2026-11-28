@@ -142,3 +142,5 @@ func (d *stickDevice) ButtonValues() []float32 {
 
 // SetRumble does nothing: the device has no force output.
 func (d *stickDevice) SetRumble(axis0, axis1 float32) error { return nil }
+
+func (d *stickDevice) Active() bool { return d.dev.Active() }

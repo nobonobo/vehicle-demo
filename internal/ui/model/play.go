@@ -56,6 +56,7 @@ type PlayScene struct {
 	// entry into the play view.
 	CarSystem        *car.CarSystem
 	EngineSound      *car.EngineSound
+	SlipSound        *car.SlipSound
 	Car              *car.Car
 	CameraController *car.CameraController
 	SkidMarkSystem   *car.SkidMarkSystem

@@ -29,8 +29,8 @@
 // is written out with those defaults on first run and
 // read at startup. input.json still tunes the feel: the
 // keyboard response speeds become the bindings' ramp
-// times and the gamepad section keeps its enabled flag
-// and the stick deadzone.
+// times and the gamepad section keeps its enabled flag,
+// the stick deadzone and the slip-rumble strength.
 //
 // The menu controls are a separate application-operation
 // definition (see ui.go) with its own bindings in
@@ -41,6 +41,7 @@ package input
 
 import (
 	"log/slog"
+	"math"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -98,6 +99,7 @@ type Provider struct {
 	speeds         Speeds
 	gamepadEnabled bool
 	deadzone       float64
+	slipRumble     float64
 
 	// The wiring (value -> source pairs) in effect: the
 	// content of params/mapping.json when it was loaded,
@@ -117,6 +119,12 @@ type Provider struct {
 
 	pad *gamepad.Pad
 
+	// Slip-rumble state: the smoothed motor levels and
+	// the levels last sent to the pad, so steady levels
+	// are not resent every step.
+	rumbleStrong, rumbleWeak         float64
+	rumbleSentStrong, rumbleSentWeak float32
+
 	wheel wheelTracker
 	stick stickTracker
 
@@ -129,6 +137,13 @@ type Provider struct {
 	// marks the startup pass done.
 	deviceChanged atomic.Bool
 	devicesSynced bool
+
+	// defocused is set by the window hook when the game
+	// window loses activation (Windows WM_ACTIVATEAPP);
+	// platforms without the hook never set it, so the
+	// window reads as focused there. The slip rumble is
+	// gated on it: a defocused game must go quiet.
+	defocused atomic.Bool
 
 	// raw holds the platform raw-input state (Windows:
 	// the port installed on the game window; elsewhere,
@@ -202,9 +217,10 @@ func New() *Provider {
 // params: the keyboard speeds become ramp times, the
 // gamepad deadzone is applied to the stick binding, and a
 // disabled gamepad is detached (and stays detached).
-func (p *Provider) ApplyParams(speeds Speeds, gamepadEnabled bool, deadzone float64) {
+func (p *Provider) ApplyParams(speeds Speeds, gamepadEnabled bool, deadzone, slipRumble float64) {
 	p.speeds = speeds
 	p.deadzone = deadzone
+	p.slipRumble = slipRumble
 	if p.gamepadEnabled && !gamepadEnabled {
 		p.detachPad()
 	}
@@ -425,6 +441,70 @@ func (p *Provider) RecoverDebug() (recover, kbR, padY bool) {
 	return recover, kbR, padY
 }
 
+// slipRumbleWeakMix is the weak (high-frequency) motor's
+// share of the slip rumble; the strong (low-frequency)
+// motor takes the full level.
+const slipRumbleWeakMix = 0.7
+
+// windowFocused reports whether the game window is the
+// foreground application, as far as the platform hook
+// knows (see the defocused field).
+func (p *Provider) windowFocused() bool { return !p.defocused.Load() }
+
+// SlipRumble drives the gamepad's rumble from the
+// tire-slip level (0..1, the same signal that feeds the
+// slip sound and the tire smoke). The effect runs only
+// while the pad is the active device (Pad.Active) and
+// the game window is focused: a pad nobody is operating
+// stays silent, so driving with the wheel never buzzes
+// an idle pad. The strength comes from input.json
+// (gamepad.slipRumble, 0 = off). Call it once per fixed
+// step; the motor levels are smoothed like the slip
+// sound's gain, and levels that barely moved are not
+// resent.
+//
+// Whenever the effect is not allowed — no pad, pad
+// disabled, strength 0, pad no longer active, window
+// defocused — the motors are zeroed at once rather
+// than faded: those are "stop now" states, not the end
+// of a slide.
+func (p *Provider) SlipRumble(elapsedSeconds, level float64) {
+	if p.pad == nil || !p.gamepadEnabled || p.slipRumble <= 0 ||
+		!p.windowFocused() || !p.pad.Active() {
+		p.StopSlipRumble()
+		return
+	}
+	target := min(max(level, 0), 1) * p.slipRumble
+	alpha := 1 - math.Exp(-elapsedSeconds/0.03)
+	p.rumbleStrong += (target - p.rumbleStrong) * alpha
+	p.rumbleWeak += (target*slipRumbleWeakMix - p.rumbleWeak) * alpha
+	if target == 0 && p.rumbleStrong < 0.01 && p.rumbleWeak < 0.01 {
+		p.rumbleStrong, p.rumbleWeak = 0, 0
+	}
+	p.sendRumble()
+}
+
+// StopSlipRumble zeroes the rumble at once. The screens
+// call it where the per-step SlipRumble calls stop —
+// the pause menu opening, the play scene going away —
+// so the motors never stay on.
+func (p *Provider) StopSlipRumble() {
+	p.rumbleStrong, p.rumbleWeak = 0, 0
+	p.sendRumble()
+}
+
+func (p *Provider) sendRumble() {
+	strong, weak := float32(p.rumbleStrong), float32(p.rumbleWeak)
+	if math.Abs(float64(strong-p.rumbleSentStrong)) < 0.02 &&
+		math.Abs(float64(weak-p.rumbleSentWeak)) < 0.02 {
+		return
+	}
+	p.rumbleSentStrong, p.rumbleSentWeak = strong, weak
+	if p.pad != nil {
+		_ = p.pad.SetRumble(strong, weak)
+	}
+}
+
 // PadTriggers returns the gamepad's raw trigger readings
 // (left, right), 0 to 1, for the input log. The log is
 // the one place that still looks at a single device, so
@@ -541,6 +621,7 @@ func (p *Provider) detachPad() {
 	if p.pad == nil {
 		return
 	}
+	p.StopSlipRumble()
 	p.detachDevice(p.padName)
 	p.pad.Close()
 	p.pad = nil

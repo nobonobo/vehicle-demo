@@ -29,14 +29,14 @@ func TestTorqueCurve(t *testing.T) {
 		}
 	})
 	t.Run("interpolated between points", func(t *testing.T) {
-		// Halfway between 2500 rpm / 185 Nm and 3500 rpm / 198 Nm.
-		if got := d.TorqueAt(3000); math.Abs(got-191.5) > 1e-9 {
-			t.Errorf("got %v, want 191.5", got)
+		// Halfway between 2500 rpm / 192 Nm and 3500 rpm / 198 Nm.
+		if got := d.TorqueAt(3000); math.Abs(got-195) > 1e-9 {
+			t.Errorf("got %v, want 195", got)
 		}
 	})
 	t.Run("clamped below the first point", func(t *testing.T) {
-		if got := d.TorqueAt(0); math.Abs(got-125) > 1e-9 {
-			t.Errorf("got %v, want 125", got)
+		if got := d.TorqueAt(0); math.Abs(got-140) > 1e-9 {
+			t.Errorf("got %v, want 140", got)
 		}
 	})
 	t.Run("clamped above the last point", func(t *testing.T) {
@@ -79,11 +79,11 @@ func TestShifting(t *testing.T) {
 func TestDriveTorqueLaunch(t *testing.T) {
 	d := testDrivetrain()
 	// Standstill, full throttle, first gear: the clutch slips at
-	// idle, so the torque is the curve's idle point (125 Nm)
+	// idle, so the torque is the curve's idle point (140 Nm)
 	// times the total ratio (4.0 * 3.9), shared over 4 driven
 	// wheels.
 	got := d.DriveTorque(0.016, 1.0, 0, 4)
-	want := 125.0 * (4.0 * 3.9) / 4.0
+	want := 140.0 * (4.0 * 3.9) / 4.0
 	if math.Abs(got-want) > 1e-6 {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -158,7 +158,7 @@ func TestDriveTorqueReverse(t *testing.T) {
 	// Standstill, full throttle: negative torque through the
 	// reverse total ratio (3.3 * 3.9).
 	got := d.DriveTorque(0.016, 1.0, 0, 4)
-	want := -125.0 * (3.3 * 3.9) / 4.0
+	want := -140.0 * (3.3 * 3.9) / 4.0
 	if math.Abs(got-want) > 1e-6 {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -180,7 +180,7 @@ func TestDrivetrainSevenGears(t *testing.T) {
 	// point through the 7th total ratio.
 	d.DriveTorque(0.2, 0, 0, 4)
 	got := d.DriveTorque(0.016, 1, 0, 4)
-	want := 125.0 * (0.65 * 3.9) / 4.0
+	want := 140.0 * (0.65 * 3.9) / 4.0
 	if math.Abs(got-want) > 1e-6 {
 		t.Errorf("7th gear torque %v, want %v", got, want)
 	}

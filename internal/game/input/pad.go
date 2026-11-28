@@ -21,3 +21,5 @@ func (d *padDevice) ButtonValues() []float32 {
 func (d *padDevice) SetRumble(axis0, axis1 float32) error {
 	return d.pad.SetRumble(axis0, axis1)
 }
+
+func (d *padDevice) Active() bool { return d.pad.Active() }

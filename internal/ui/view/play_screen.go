@@ -46,6 +46,7 @@ type playScreenComponent struct {
 
 	carSystem        *car.CarSystem
 	engineSound      *car.EngineSound
+	slipSound        *car.SlipSound
 	car              *car.Car
 	cameraController *car.CameraController
 	skidMarkSystem   *car.SkidMarkSystem
@@ -152,12 +153,21 @@ func (c *playScreenComponent) OnCreate() {
 	if c.engineSound != nil {
 		c.engineSound.Start()
 	}
+	if c.slipSound != nil {
+		c.slipSound.Start()
+	}
 }
 
 func (c *playScreenComponent) OnDelete() {
 	global.SetFrameHook(nil)
 	if c.engineSound != nil {
 		c.engineSound.Stop()
+	}
+	if c.slipSound != nil {
+		c.slipSound.Stop()
+	}
+	if c.input != nil {
+		c.input.StopSlipRumble()
 	}
 	if c.playScene != nil {
 		c.playScene.Session = nil
@@ -184,6 +194,7 @@ func (c *playScreenComponent) bindPlayScene() {
 	scene := c.playScene
 	c.carSystem = scene.CarSystem
 	c.engineSound = scene.EngineSound
+	c.slipSound = scene.SlipSound
 	c.car = scene.Car
 	c.cameraController = scene.CameraController
 	c.skidMarkSystem = scene.SkidMarkSystem
@@ -249,6 +260,12 @@ func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	c.carSystem.OnFixedUpdate(elapsedSeconds)
 	if c.engineSound != nil {
 		c.engineSound.Update(elapsedSeconds, c.carSystem.EngineRPM(), c.carSystem.Throttle())
+	}
+	if c.slipSound != nil {
+		c.slipSound.Update(elapsedSeconds, c.carSystem.SlipSoundLevel())
+	}
+	if c.input != nil {
+		c.input.SlipRumble(elapsedSeconds, c.carSystem.SlipSoundLevel())
 	}
 	c.cameraController.Update()
 	if c.skidMarkSystem != nil {
@@ -395,6 +412,16 @@ func (c *playScreenComponent) setMenuOpen(open bool) {
 		} else {
 			c.engineSound.Resume()
 		}
+	}
+	if c.slipSound != nil {
+		if open {
+			c.slipSound.Pause()
+		} else {
+			c.slipSound.Resume()
+		}
+	}
+	if open && c.input != nil {
+		c.input.StopSlipRumble()
 	}
 	c.Invalidate()
 }
@@ -618,6 +645,11 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	// component starts and stops it per entry.
 	engineSound := car.NewEngineSound(c.engine.Audio(), vehicleParams.Engine, vehicleParams.Sound)
 
+	// Slip sound: a synthesized noise loop whose gain follows
+	// how hard the tires scrub. Created with the scene, like the
+	// engine sound.
+	slipSound := car.NewSlipSound(c.engine.Audio(), vehicleParams.Sound)
+
 	carSystem.ApplyInputParams(inputParams)
 
 	// TEMP DEBUG: the wheel/terrain contacts are tracked from the
@@ -653,6 +685,7 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 		Scene:             scene,
 		CarSystem:         carSystem,
 		EngineSound:       engineSound,
+		SlipSound:         slipSound,
 		Car:               vehicle,
 		CameraController:  cameraController,
 		SkidMarkSystem:    skidMarkSystem,
@@ -780,8 +813,8 @@ func boolToInt(b bool) int {
 
 // applyInputParams tunes the inputkit provider from input
 // params: the keyboard response speeds become the bindings'
-// ramp times, and the gamepad section sets its enabled flag
-// and the stick deadzone.
+// ramp times, and the gamepad section sets its enabled flag,
+// the stick deadzone and the slip-rumble strength.
 func applyInputParams(provider *input.Provider, params car.InputParams) {
 	if provider == nil {
 		return
@@ -791,7 +824,7 @@ func applyInputParams(provider *input.Provider, params car.InputParams) {
 		Deceleration:    params.Keyboard.DecelerationChangeSpeed,
 		Steering:        params.Keyboard.SteeringChangeSpeed,
 		SteeringRestore: params.Keyboard.SteeringRestoreSpeed,
-	}, params.Gamepad.Enabled, params.Gamepad.Deadzone)
+	}, params.Gamepad.Enabled, params.Gamepad.Deadzone, params.Gamepad.SlipRumble)
 }
 
 // maybeLogInput writes one input sample every 0.2 s to
@@ -896,6 +929,10 @@ func (c *playScreenComponent) maybeReloadParams(elapsedSeconds float64) {
 			// the sound; disabling already stopped it inside
 			// ApplyParams.
 			c.engineSound.Start()
+		}
+		if c.slipSound != nil {
+			c.slipSound.ApplyParams(params.Sound)
+			c.slipSound.Start()
 		}
 		slog.Info("vehicle params reloaded", "path", path,
 			"maxAcceleration", params.Axes[0].MaxAcceleration,

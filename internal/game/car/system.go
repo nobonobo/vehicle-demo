@@ -84,8 +84,11 @@ type CarSystem struct {
 	// for ending the cut if the rear wheels never spin back up.
 	rearDriveCut bool
 	rearCutHold  float64
-	recover      bool
-	lightsOn       bool
+	// slipLevel is how hard the tires scrubbed in the last
+	// updateCar step, 0 to 1, for the slip sound.
+	slipLevel float64
+	recover   bool
+	lightsOn  bool
 
 	// drivetrain is the engine and gearbox between the throttle
 	// and the wheels (see Drivetrain). Shifting is edge-triggered:
@@ -142,6 +145,15 @@ func (s *CarSystem) EngineRPM() float64 {
 	return s.drivetrain.RPM()
 }
 
+// SlipSoundLevel returns how hard the tires are scrubbing, 0 to
+// 1, for the slip sound: the loudest grounded wheel's level from
+// the last updateCar step, on the same slip-speed measure the
+// tire smoke uses (see smokeIntensity), so the sound and the
+// smoke agree about what counts as a slide.
+func (s *CarSystem) SlipSoundLevel() float64 {
+	return s.slipLevel
+}
+
 // MaxEngineRPM returns the engine's redline speed in revolutions
 // per minute.
 func (s *CarSystem) MaxEngineRPM() float64 {
@@ -178,6 +190,7 @@ func (s *CarSystem) Reset() {
 	s.handbrake = 0
 	s.rearDriveCut = false
 	s.rearCutHold = 0
+	s.slipLevel = 0
 	s.drivetrain.Reset()
 	s.prevShiftUp = false
 	s.prevShiftDown = false
@@ -465,9 +478,17 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 		// Road-load reaction: the road pushes back on the
 		// tires, pulling each grounded wheel's spin toward
 		// rolling speed in proportion to its load, and pushes
-		// the car with the same force.
-		s.applyRoadLoad(axis.LeftWheel(), groundStates[axisIndex*2], elapsedSeconds)
-		s.applyRoadLoad(axis.RightWheel(), groundStates[axisIndex*2+1], elapsedSeconds)
+		// the car with the same force. The reaction works
+		// against the same inertia the drive torque does (see
+		// applyRoadLoad): a wheel the drivetrain is locked to
+		// answers with the drive inertia, a cut axle with the
+		// wheel's own inertia only.
+		reactionInertia := driveInertia
+		if s.rearDriveCut && axisIndex == len(axes)-1 {
+			reactionInertia = car.WheelInertia()
+		}
+		s.applyRoadLoad(axis.LeftWheel(), groundStates[axisIndex*2], reactionInertia, elapsedSeconds)
+		s.applyRoadLoad(axis.RightWheel(), groundStates[axisIndex*2+1], reactionInertia, elapsedSeconds)
 	}
 
 	// Handbrake (side brake): the rear axle only, and no ABS
@@ -491,6 +512,29 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 			))
 		}
 	}
+
+	// Slip level for the slip sound: the same slip-speed measure
+	// as the tire smoke (smokeIntensity), over the grounded
+	// wheels; the loudest wheel sets the level.
+	s.slipLevel = 0
+	{
+		forward := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(0.0, 0.0, 1.0))
+		right := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.NewVec3(1.0, 0.0, 0.0))
+		latSlip := dprec.Vec3Dot(chassisBody.Velocity(), right)
+		radius := car.WheelRadius()
+		for axisIndex, axis := range car.Axes() {
+			for side, wheel := range []*Wheel{axis.LeftWheel(), axis.RightWheel()} {
+				if !groundStates[axisIndex*2+side].Contact {
+					continue
+				}
+				fwdSpeed := dprec.Vec3Dot(wheel.Body().Velocity(), forward)
+				longSlip := wheel.Velocity()*radius - fwdSpeed
+				if level := smokeIntensity(longSlip, latSlip); level > s.slipLevel {
+					s.slipLevel = level
+				}
+			}
+		}
+	}
 }
 
 // applyRoadLoad applies the road's longitudinal tire force
@@ -509,7 +553,20 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 // airborne or fully unloaded wheel feels nothing: in the air
 // only the brake and the natural decay act on the spin, as
 // they should.
-func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, elapsedSeconds float64) {
+//
+// The reaction torque works against the given inertia: the
+// same effective inertia the drive torque is applied through
+// for a wheel the drivetrain is locked to (the wheel plus the
+// engine's inertia reflected through the gear ratio), or the
+// wheel's own inertia for a decoupled wheel (clutch open or
+// slipping, neutral, a cut axle). Dividing the reaction by
+// the wheel's inertia alone while the drive divides by the
+// effective inertia would cap the force that can reach the
+// road far below the friction limit in low gears: the wheel
+// would find its equilibrium slip where the small reaction
+// balances the drive, and most of the engine's torque would
+// go into holding that slip instead of pushing the car.
+func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, inertia float64, elapsedSeconds float64) {
 	wheels := s.car.params.Wheels
 	stiffness := wheels.RoadLoadStiffness
 	if stiffness <= 0 || !ground.Contact || ground.LoadFactor <= 0 {
@@ -534,7 +591,7 @@ func (s *CarSystem) applyRoadLoad(wheel *Wheel, ground WheelGroundState, elapsed
 	} else if force < -maxForce {
 		force = -maxForce
 	}
-	deltaSpin := -force * wheels.Radius / wheels.Inertia * elapsedSeconds
+	deltaSpin := -force * wheels.Radius / inertia * elapsedSeconds
 	body.SetAngularVelocity(dprec.Vec3Sum(
 		body.AngularVelocity(),
 		dprec.Vec3Prod(axle, deltaSpin),

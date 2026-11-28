@@ -1,5 +1,5 @@
 {
-  "_comment": "車両特性のみ。ゲーム起動中に編集すると0.5秒以内に反映される（ホットリロード）。mass / inertia / サスペンション / 駆動・操舵 / driverOrigin は即反映。centerOfMass / nodeName / position / width / 衝突形状（collisionBox / radius / friction / restitution）を変えた場合は再起動が必要。centerOfMass はシャーシ原点からの重心位置 [x, y, z]（m）。Yを負にすると重心が下がる（見た目の車体も同じだけ下がる）。driverOrigin はドライバーの目の位置 [x, y, z]（m、シャーシ原点から。前が +Z、上は +Y）。camera は camera.json、input は input.json に分離済み。absStrength はABSの強度 0〜1（0はABSなし＝従来通り、1.0が最強でスリップ率10%で介入）。即反映。 antiRollBarStiffness はアンチロールバー（前後軸ごと、N/m。0はバーなし＝従来通り）。即反映。 engine はエンジン（idleRPM / maxRPM、torqueCurve は [rpm, Nm] の点列で線形補間、engineBraking はスロットル全閉時のエンジンブレーキ Nm、inertia はエンジンの回転イナーシャ（kg・m2。吹け上がりの重さと、ギヤ比を通じたホイール側の実効慣性に効く））、gearbox はギヤ（gearRatios は1速から順、finalDriveRatio は最終減速比、reverseRatio は後退ギヤ、shiftTime はシフト中のトルクカット秒数）。どちらも即反映。駆動トルクはエンジンとギヤで決まるため、axes の maxAcceleration / reverseRatio は駆動には使われなくなった。シフトは ShiftUp（Dキー／パッド↑）・ShiftDown（Xキー／パッド↓）を押すたびに1段（…2→1→N→R）。 sound はエンジン音（enabled でオン／オフ、volume は音量 0〜1）。即反映。",
+  "_comment": "車両特性のみ。ゲーム起動中に編集すると0.5秒以内に反映される（ホットリロード）。mass / inertia / サスペンション / 駆動・操舵 / driverOrigin は即反映。centerOfMass / nodeName / position / width / 衝突形状（collisionBox / radius / friction / restitution）を変えた場合は再起動が必要。centerOfMass はシャーシ原点からの重心位置 [x, y, z]（m）。Yを負にすると重心が下がる（見た目の車体も同じだけ下がる）。driverOrigin はドライバーの目の位置 [x, y, z]（m、シャーシ原点から。前が +Z、上は +Y）。camera は camera.json、input は input.json に分離済み。absStrength はABSの強度 0〜1（0はABSなし＝従来通り、1.0が最強でスリップ率10%で介入）。即反映。 antiRollBarStiffness はアンチロールバー（前後軸ごと、N/m。0はバーなし＝従来通り）。即反映。 engine はエンジン（idleRPM / maxRPM、torqueCurve は [rpm, Nm] の点列で線形補間、engineBraking はスロットル全閉時のエンジンブレーキ Nm、inertia はエンジンの回転イナーシャ（kg・m2。吹け上がりの重さと、ギヤ比を通じたホイール側の実効慣性に効く））、gearbox はギヤ（gearRatios は1速から順、finalDriveRatio は最終減速比、reverseRatio は後退ギヤ、shiftTime はシフト中のトルクカット秒数）。どちらも即反映。駆動トルクはエンジンとギヤで決まるため、axes の maxAcceleration / reverseRatio は駆動には使われなくなった。シフトは ShiftUp（Dキー／パッド↑）・ShiftDown（Xキー／パッド↓）を押すたびに1段（…2→1→N→R）。 sound はエンジン音とスリップ音（enabled／volume はエンジン音、slipEnabled／slipVolume はスリップ音、音量はどちらも 0〜1）。即反映。",
   "absStrength": 0.3,
   "axes": [
     {
@@ -100,15 +100,15 @@
     "torqueCurve": [
       [
         900,
-        125
+        140
       ],
       [
         1500,
-        170
+        185
       ],
       [
         2500,
-        185
+        192
       ],
       [
         3500,
@@ -144,6 +144,8 @@
   },
   "sound": {
     "enabled": true,
+    "slipEnabled": true,
+    "slipVolume": 0.5,
     "volume": 0.8
   },
   "hubs": {
@@ -156,6 +158,6 @@
     "mass": 20,
     "radius": 0.25,
     "restitution": 0,
-    "roadLoadStiffness": 60
+    "roadLoadStiffness": 500
   }
 }

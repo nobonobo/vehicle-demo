@@ -54,12 +54,16 @@ type VehicleParams struct {
 	Sound       SoundParams   `json:"sound"`
 }
 
-// SoundParams controls the procedural engine sound. Enabled
-// turns it on or off entirely; Volume is the master level of
-// the sound, 0 to 1. Both apply live, no restart needed.
+// SoundParams controls the procedural sounds. Enabled turns the
+// engine sound on or off entirely and Volume is its master
+// level; SlipEnabled and SlipVolume do the same for the tire
+// slip sound. Levels are 0 to 1. All apply live, no restart
+// needed.
 type SoundParams struct {
-	Enabled bool    `json:"enabled"`
-	Volume  float64 `json:"volume"`
+	Enabled     bool    `json:"enabled"`
+	Volume      float64 `json:"volume"`
+	SlipEnabled bool    `json:"slipEnabled"`
+	SlipVolume  float64 `json:"slipVolume"`
 }
 
 // ChassisParams describes the car body. CollisionBoxCenter and
@@ -215,6 +219,10 @@ type KeyboardParams struct {
 type GamepadParams struct {
 	Enabled  bool    `json:"enabled"`
 	Deadzone float64 `json:"deadzone"`
+	// SlipRumble is the strength (0..1) of the gamepad
+	// rumble driven by the tire-slip level while the pad
+	// is the active device; 0 turns the effect off.
+	SlipRumble float64 `json:"slipRumble"`
 }
 
 // CameraViewKind selects how a camera view is positioned.
@@ -284,7 +292,7 @@ func DefaultVehicleParams() VehicleParams {
 			Radius:            0.25,
 			Friction:          1.0,
 			Restitution:       0.0,
-			RoadLoadStiffness: 60.0,
+			RoadLoadStiffness: 500.0,
 		},
 		Hubs: HubParams{
 			Mass:    1.0,
@@ -334,9 +342,9 @@ func DefaultVehicleParams() VehicleParams {
 			IdleRPM: 900.0,
 			MaxRPM:  6500.0,
 			TorqueCurve: [][2]float64{
-				{900.0, 125.0},
-				{1500.0, 170.0},
-				{2500.0, 185.0},
+				{900.0, 140.0},
+				{1500.0, 185.0},
+				{2500.0, 192.0},
 				{3500.0, 198.0},
 				{4500.0, 205.0},
 				{5500.0, 192.0},
@@ -353,8 +361,10 @@ func DefaultVehicleParams() VehicleParams {
 		},
 		ABSStrength: 0.0,
 		Sound: SoundParams{
-			Enabled: true,
-			Volume:  0.8,
+			Enabled:     true,
+			Volume:      0.8,
+			SlipEnabled: true,
+			SlipVolume:  0.5,
 		},
 	}
 }
@@ -403,8 +413,9 @@ func DefaultInputParams() InputParams {
 			SteeringSpeedLimitEnabled: false,
 		},
 		Gamepad: GamepadParams{
-			Enabled:  true,
-			Deadzone: 0.08,
+			Enabled:    true,
+			Deadzone:   0.08,
+			SlipRumble: 0.8,
 		},
 	}
 }
@@ -447,6 +458,9 @@ func (p VehicleParams) Validate() error {
 	}
 	if p.Sound.Volume < 0 || p.Sound.Volume > 1 {
 		return fmt.Errorf("sound.volume must be between 0 and 1, got %v", p.Sound.Volume)
+	}
+	if p.Sound.SlipVolume < 0 || p.Sound.SlipVolume > 1 {
+		return fmt.Errorf("sound.slipVolume must be between 0 and 1, got %v", p.Sound.SlipVolume)
 	}
 	if p.Engine.IdleRPM < 0 {
 		return fmt.Errorf("engine.idleRPM must not be negative, got %v", p.Engine.IdleRPM)
@@ -582,6 +596,9 @@ func (p InputParams) Validate() error {
 func (p GamepadParams) Validate() error {
 	if p.Deadzone < 0 || p.Deadzone >= 0.5 {
 		return fmt.Errorf("gamepad deadzone must be in [0, 0.5), got %v", p.Deadzone)
+	}
+	if p.SlipRumble < 0 || p.SlipRumble > 1 {
+		return fmt.Errorf("gamepad slipRumble must be in [0, 1], got %v", p.SlipRumble)
 	}
 	return nil
 }
