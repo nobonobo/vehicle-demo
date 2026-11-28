@@ -5,10 +5,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"example.com/nobo/vehicle-demo/internal/game/car"
+	"example.com/nobo/vehicle-demo/internal/game/input"
 	"example.com/nobo/vehicle-demo/internal/ui/global"
 	"example.com/nobo/vehicle-demo/internal/ui/model"
 	"example.com/nobo/vehicle-demo/internal/ui/widget"
@@ -51,9 +51,15 @@ type playScreenComponent struct {
 	skidMarkSystem   *car.SkidMarkSystem
 	smokeSystem      *car.SmokeSystem
 
-	// Menu navigation state for the escape menu (keyboard arrows
-	// / gamepad D-pad and sticks move the selection, Enter / the
-	// gamepad action binding confirms it).
+	// input is the game's inputkit provider (global state):
+	// the scene's fixed-update closure advances it, and this
+	// component reads the gamepad's screen buttons from it
+	// (menu / action / camera / menu navigation).
+	input *input.Provider
+
+	// Menu navigation state for the escape menu: the
+	// application operations polled from the input provider
+	// (up / down / confirm) move and confirm the selection.
 	menuNav menuNavigator
 
 	// Escape menu: while open, the scene is frozen (time stands
@@ -78,16 +84,11 @@ type playScreenComponent struct {
 	spinLogAccum float64
 	spinLogTime  float64
 
-	// Input log: which gamepad index (0..3, -1 = none) is
-	// driving, with the raw trigger readings and the resolved
-	// throttle/brake values, one line every 0.2 s in
-	// input-log.txt next to the executable. Gamepad events
-	// (button presses, stick moves, connects) are also written
-	// to the same file as "event" lines, with their index.
-	// The mutex guards the file: OnGamepadEvent runs on the UI
-	// thread, the periodic rows on the fixed-update thread.
+	// Input log: whether a gamepad is attached (idx 0, or -1
+	// when none is), with the raw trigger readings and the
+	// resolved throttle/brake values, one line every 0.2 s in
+	// input-log.txt next to the executable.
 	inputLog      *os.File
-	inputLogMu    sync.Mutex
 	inputLogAccum float64
 	inputLogTime  float64
 	inputLogIdx   int
@@ -124,6 +125,7 @@ func (c *playScreenComponent) OnCreate() {
 	globalState := co.TypedValue[global.State](c.Scope())
 	c.engine = globalState.Engine
 	c.resourceSet = globalState.ResourceSet
+	c.input = globalState.Input
 
 	componentData := co.GetData[PlayScreenData](c.Properties())
 	c.appModel = componentData.AppModel
@@ -153,6 +155,7 @@ func (c *playScreenComponent) OnCreate() {
 }
 
 func (c *playScreenComponent) OnDelete() {
+	global.SetFrameHook(nil)
 	if c.engineSound != nil {
 		c.engineSound.Stop()
 	}
@@ -210,8 +213,7 @@ func (c *playScreenComponent) bindPlayScene() {
 	c.inputLog = inputLog
 	c.inputLogIdx = -2 // force a "# gamepad idx" line on the first row
 	if c.inputLog != nil {
-		fmt.Fprintln(c.inputLog, "# t[s] idx lt rt thr brk accel decel speed | idx=active gamepad 0..3 (-1=none), lt/rt=raw triggers, thr/brk=resolved binding values, accel/decel=car inputs")
-		fmt.Fprintln(c.inputLog, "# event lines: idx action button stick x y | one per GamepadEvent, so every press/move shows which pad it came from")
+		fmt.Fprintln(c.inputLog, "# t[s] idx lt rt thr brk accel decel speed | idx=gamepad attached (0, -1=none), lt/rt=raw triggers, thr/brk=gamepad throttle/brake values, accel/decel=car inputs")
 		slog.Info("input log started", "path", inputLogPath)
 	}
 
@@ -222,16 +224,28 @@ func (c *playScreenComponent) bindPlayScene() {
 
 var _ model.PlaySession = (*playScreenComponent)(nil)
 
-// Paused reports whether the escape menu is open.
-func (c *playScreenComponent) Paused() bool {
-	return c.menuOpen
-}
-
 // OnFixedUpdate advances the car, the camera, the params reload
 // and the suspension log for one fixed step. It is called by the
 // scene's fixed-update closure through the play scene's Session,
-// so it always runs on the currently active component.
+// so it always runs on the currently active component. The
+// closure has already advanced the input provider for this step.
+//
+// The application operations are polled first (see
+// pollMenuInput): the menu operation toggles the escape menu,
+// confirm activates the selected item and up / down navigate
+// it, from any device bound in uimapping.json. While the menu
+// is open the step returns right after that poll — but note
+// the scene is frozen then, so this step stops running
+// altogether and pollFrozenMenu takes over the polling from
+// the render loop until the menu closes.
 func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
+	c.pollMenuInput()
+	if c.menuOpen {
+		return
+	}
+	if c.input != nil && c.input.CameraPressed() && c.cameraController != nil {
+		c.cameraController.CycleView()
+	}
 	c.carSystem.OnFixedUpdate(elapsedSeconds)
 	if c.engineSound != nil {
 		c.engineSound.Update(elapsedSeconds, c.carSystem.EngineRPM(), c.carSystem.Throttle())
@@ -297,19 +311,76 @@ func (c *playScreenComponent) onHomeClicked() {
 	// The scene stays frozen while on Home; OnCreate unfreezes
 	// it when Play is entered again.
 	c.menuOpen = false
+	global.SetFrameHook(nil)
 	c.appModel.SetActiveView(model.ViewNameHome)
+}
+
+// pollMenuInput polls the application operations once, after
+// the input provider has been advanced for this step or
+// frame: the menu operation toggles the escape menu, and
+// while it is open, confirm activates the selected item and
+// up / down move the selection. Every device bound in
+// uimapping.json drives this — keyboard, gamepad and stick
+// alike.
+func (c *playScreenComponent) pollMenuInput() {
+	if c.input == nil {
+		return
+	}
+	if c.input.MenuPressed() {
+		c.setMenuOpen(!c.menuOpen)
+	}
+	if !c.menuOpen {
+		return
+	}
+	if c.input.ActionPressed() {
+		c.activateMenuItem()
+	}
+	delta := 0
+	if c.input.NavUpPressed() {
+		delta = -1
+	}
+	if c.input.NavDownPressed() {
+		delta = 1
+	}
+	if delta != 0 && c.menuNav.ApplyMove(delta) {
+		c.Invalidate()
+	}
+}
+
+// pollFrozenMenu is the frame hook registered while the
+// escape menu is open. Freezing the scene stops its fixed
+// updates, which are what normally advance the input
+// provider, so the menu would otherwise hear nothing from
+// the keyboard or the gamepad (only the mouse, whose clicks
+// are UI events, kept working). The hook runs once per
+// rendered frame on the UI thread and advances the provider
+// itself, so the uimapping operations stay live while the
+// world stands still.
+func (c *playScreenComponent) pollFrozenMenu() {
+	if !c.menuOpen || c.input == nil {
+		return
+	}
+	c.input.Update()
+	c.pollMenuInput()
 }
 
 // setMenuOpen opens or closes the escape menu. While the menu is
 // open the scene is frozen, so time stands still: the physics,
 // the camera, the params reload and the log all stop, and resume
 // exactly where they left off when the menu closes. The menu
-// itself still renders and its buttons still work while frozen.
+// itself still renders and its buttons still work while frozen,
+// and the frame hook (pollFrozenMenu) keeps the application
+// operations polling despite the freeze.
 func (c *playScreenComponent) setMenuOpen(open bool) {
 	c.menuOpen = open
 	if open {
 		// Every menu opening starts on the first item (Resume).
 		c.menuNav = newMenuNavigator(3)
+	}
+	if open {
+		global.SetFrameHook(c.pollFrozenMenu)
+	} else {
+		global.SetFrameHook(nil)
 	}
 	if c.playScene != nil && c.playScene.Scene != nil {
 		if open {
@@ -329,32 +400,15 @@ func (c *playScreenComponent) setMenuOpen(open bool) {
 }
 
 func (c *playScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.KeyboardEvent) bool {
-	// While the escape menu is open, the menu keys are handled
-	// here: Escape closes the menu, the arrows move the selection
-	// and Enter confirms it. Key releases are still passed to the
-	// car system so a key held when the menu opened does not stick.
-	if c.menuOpen {
-		if event.Code == ui.KeyCodeEscape && event.Action == ui.KeyboardActionDown {
-			c.setMenuOpen(false)
-		} else if delta, action, handled := c.menuNav.HandleKey(event); handled {
-			if action {
-				c.activateMenuItem()
-			} else if c.menuNav.ApplyMove(delta) {
-				c.Invalidate()
-			}
-		} else if event.Action == ui.KeyboardActionUp && c.carSystem != nil {
-			c.carSystem.OnKeyboardEvent(event)
-		}
-		return true
-	}
-
+	// Only the screen's own keys are handled here: Tab
+	// (debug overlay) and C (camera). Everything else —
+	// the driving keys and the menu operations alike — is
+	// polled by the inputkit provider (see
+	// internal/game/input): Escape opens and closes the
+	// menu as the provider's menu operation, so a key
+	// held when the menu opens cannot stick either — the
+	// provider reads the live state every step.
 	switch event.Code {
-
-	case ui.KeyCodeEscape:
-		if event.Action == ui.KeyboardActionDown {
-			c.setMenuOpen(true)
-		}
-		return true
 
 	case ui.KeyCodeTab:
 		if event.Action == ui.KeyboardActionDown {
@@ -370,83 +424,8 @@ func (c *playScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.Keyb
 		return true
 
 	default:
-		if c.carSystem != nil {
-			return c.carSystem.OnKeyboardEvent(event)
-		}
 		return false
 	}
-}
-
-// OnGamepadEvent receives gamepad events while the play screen is
-// focused. The gamepad itself is polled by the car system every
-// fixed update (analog sticks and triggers need continuous values,
-// OnGamepadEvent hands the gamepad to the car system and handles
-// the buttons that belong to the screen: the bound menu button
-// toggles the escape menu, the bound camera button cycles the
-// camera. Which buttons those are comes from input.json (see
-// GamepadLayout), so remapping the pad remaps the screen too.
-// A binding applies to the gamepad with its index, or to any
-// gamepad when its index is "*". Every event is also written to
-// the input log with its index, so the log shows exactly which
-// pad produced each input.
-func (c *playScreenComponent) OnGamepadEvent(element *ui.Element, event ui.GamepadEvent) bool {
-	if c.inputLog != nil {
-		c.inputLogMu.Lock()
-		fmt.Fprintf(c.inputLog, "event idx=%d action=%s button=%s stick=%s x=%.3f y=%.3f\n",
-			event.Index, event.Action, event.Button, event.Stick, event.X, event.Y)
-		c.inputLogMu.Unlock()
-	}
-	if c.carSystem != nil && event.Gamepad != nil && event.Gamepad.Connected() {
-		c.carSystem.SetGamepad(event.Gamepad, event.Index)
-	}
-	// While the escape menu is open, the sticks navigate it (the
-	// D-pad and the action button are handled below with the other
-	// button events).
-	if c.menuOpen {
-		if delta, handled := c.menuNav.HandleStick(event); handled {
-			if c.menuNav.ApplyMove(delta) {
-				c.Invalidate()
-			}
-			return true
-		}
-	}
-	if event.Action != ui.GamepadActionButtonDown && event.Action != ui.GamepadActionButtonRepeat {
-		return false
-	}
-	if c.carSystem != nil {
-		if index, menu := c.carSystem.GamepadMenuBinding(); menu != ui.GamepadButtonNone && event.Button == menu && (index < 0 || index == event.Index) {
-			// The bound menu button toggles the escape menu, like Escape.
-			if event.Action == ui.GamepadActionButtonDown {
-				c.setMenuOpen(!c.menuOpen)
-			}
-			return true
-		}
-		if c.menuOpen && event.Action == ui.GamepadActionButtonDown {
-			if index, action := c.carSystem.GamepadActionBinding(); action != ui.GamepadButtonNone && event.Button == action && (index < 0 || index == event.Index) {
-				// The bound action button confirms the selected
-				// menu item, like Enter or a click.
-				c.activateMenuItem()
-				return true
-			}
-		}
-		if c.menuOpen {
-			if delta, handled := c.menuNav.HandleButton(event); handled {
-				if c.menuNav.ApplyMove(delta) {
-					c.Invalidate()
-				}
-				return true
-			}
-		}
-		if event.Action == ui.GamepadActionButtonDown {
-			if index, camera := c.carSystem.GamepadCameraBinding(); camera != ui.GamepadButtonNone && event.Button == camera && (index < 0 || index == event.Index) {
-				if c.cameraController != nil {
-					c.cameraController.CycleView()
-				}
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (c *playScreenComponent) Render() co.Instance {
@@ -622,32 +601,23 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 		Position: vehiclePosition,
 		Rotation: vehicleRotation,
 	})
-	carSystem := car.NewCarSystem(vehicle, car.CarKeyboardConfig{
-		AccelerateKey:             ui.KeyCodeArrowUp,
-		DecelerateKey:             ui.KeyCodeArrowDown,
-		TurnLeftKey:               ui.KeyCodeArrowLeft,
-		TurnRightKey:              ui.KeyCodeArrowRight,
-		ShiftUpKey:                ui.KeyCodeD,
-		ShiftDownKey:              ui.KeyCodeX,
-		RecoverKey:                ui.KeyCodeR,
-		AccelerationChangeSpeed:   inputParams.Keyboard.AccelerationChangeSpeed,
-		DecelerationChangeSpeed:   inputParams.Keyboard.DecelerationChangeSpeed,
-		SteeringChangeSpeed:       inputParams.Keyboard.SteeringChangeSpeed,
-		SteeringRestoreSpeed:      inputParams.Keyboard.SteeringRestoreSpeed,
+	carSystem := car.NewCarSystem(vehicle, car.CarInputConfig{
 		RecoverEnabled:            inputParams.Keyboard.RecoverEnabled,
 		SteeringSpeedLimitEnabled: inputParams.Keyboard.SteeringSpeedLimitEnabled,
 	})
+	// The car is driven by the game's inputkit provider: it is
+	// shared by every screen (global state), and the fixed
+	// update closure below advances it once per step. The
+	// input params tune it (response speeds, gamepad enabled /
+	// deadzone) as well as the car system's assists.
+	carSystem.SetInput(c.input)
+	applyInputParams(c.input, inputParams)
 	// Engine sound: a synthesized loop whose rate follows the
 	// revs. Created with the scene, like the skid marks and the
 	// smoke, so it survives Home -> Play re-entries; the
 	// component starts and stops it per entry.
 	engineSound := car.NewEngineSound(c.engine.Audio(), vehicleParams.Engine, vehicleParams.Sound)
 
-	// The gamepad setup (enabled / deadzone) lives in input.json
-	// too, but NewCarSystem only takes the keyboard config, so
-	// apply the whole input params here: without this call the
-	// gamepad stays disabled (its zero value) and the triggers
-	// never reach the car, even though the pad is connected.
 	carSystem.ApplyInputParams(inputParams)
 
 	// TEMP DEBUG: the wheel/terrain contacts are tracked from the
@@ -700,8 +670,15 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	// escape menu still pauses it.
 	scene.SubscribeFixedUpdate(func(elapsedTime time.Duration) {
 		session := playScene.Session
-		if session == nil || session.Paused() {
+		if session == nil {
 			return
+		}
+		// While the escape menu is open the scene is frozen
+		// and this closure does not run at all; the frame
+		// hook (pollFrozenMenu) advances the provider and
+		// polls the menu in that state instead.
+		if c.input != nil {
+			c.input.Update()
 		}
 		session.OnFixedUpdate(elapsedTime.Seconds())
 	})
@@ -801,12 +778,28 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+// applyInputParams tunes the inputkit provider from input
+// params: the keyboard response speeds become the bindings'
+// ramp times, and the gamepad section sets its enabled flag
+// and the stick deadzone.
+func applyInputParams(provider *input.Provider, params car.InputParams) {
+	if provider == nil {
+		return
+	}
+	provider.ApplyParams(input.Speeds{
+		Acceleration:    params.Keyboard.AccelerationChangeSpeed,
+		Deceleration:    params.Keyboard.DecelerationChangeSpeed,
+		Steering:        params.Keyboard.SteeringChangeSpeed,
+		SteeringRestore: params.Keyboard.SteeringRestoreSpeed,
+	}, params.Gamepad.Enabled, params.Gamepad.Deadzone)
+}
+
 // maybeLogInput writes one input sample every 0.2 s to
-// input-log.txt: the active gamepad index, the raw trigger
-// readings and the resolved throttle/brake values. When the
-// active gamepad changes (a pad connects, disconnects, or
-// another slot takes over) a "# gamepad idx N" line marks it,
-// so the log always shows which pad the input came from.
+// input-log.txt: whether a gamepad is attached, its raw
+// trigger readings and its resolved throttle/brake values,
+// and the blended inputs the car is using. When the gamepad
+// attach state changes a "# gamepad ..." line marks it, so
+// the log always shows where the input came from.
 // Runs on the fixed-update thread.
 func (c *playScreenComponent) maybeLogInput(elapsedSeconds float64) {
 	if c.inputLog == nil || c.carSystem == nil {
@@ -818,9 +811,16 @@ func (c *playScreenComponent) maybeLogInput(elapsedSeconds float64) {
 	}
 	c.inputLogAccum = 0.0
 	c.inputLogTime += 0.2
-	idx, lt, rt, thr, brk, accel, decel := c.carSystem.GamepadInputState()
-	c.inputLogMu.Lock()
-	defer c.inputLogMu.Unlock()
+	idx := -1
+	var lt, rt, thr, brk float64
+	if c.input != nil && c.input.PadAttached() {
+		idx = 0
+		lt, rt = c.input.PadTriggers()
+		thr = rt
+		brk = lt
+	}
+	accel := c.carSystem.Throttle()
+	decel := c.carSystem.Brake()
 	if idx != c.inputLogIdx {
 		c.inputLogIdx = idx
 		if idx < 0 {
@@ -833,8 +833,13 @@ func (c *playScreenComponent) maybeLogInput(elapsedSeconds float64) {
 	if c.car != nil {
 		speed = c.car.SuspensionState().Speed
 	}
-	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f\n",
-		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed)
+	rec, kbR, padY := 0, 0, 0
+	if c.input != nil {
+		r, k, y := c.input.RecoverDebug()
+		rec, kbR, padY = boolToInt(r), boolToInt(k), boolToInt(y)
+	}
+	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f rec=%d kbR=%d padY=%d\n",
+		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed, rec, kbR, padY)
 }
 
 // Input log next to the executable, falling back to the working
@@ -914,10 +919,13 @@ func (c *playScreenComponent) maybeReloadParams(elapsedSeconds float64) {
 			return err
 		}
 		c.carSystem.ApplyInputParams(params)
+		applyInputParams(c.input, params)
 		slog.Info("input params reloaded", "path", path,
 			"accelerationChangeSpeed", params.Keyboard.AccelerationChangeSpeed,
 			"recoverEnabled", params.Keyboard.RecoverEnabled,
-			"steeringSpeedLimitEnabled", params.Keyboard.SteeringSpeedLimitEnabled)
+			"steeringSpeedLimitEnabled", params.Keyboard.SteeringSpeedLimitEnabled,
+			"gamepadEnabled", params.Gamepad.Enabled,
+			"gamepadDeadzone", params.Gamepad.Deadzone)
 		return nil
 	})
 }

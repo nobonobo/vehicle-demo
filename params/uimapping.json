@@ -1,0 +1,81 @@
+{
+  "comment": "Application-operation bindings (the menu controls): which device field (source) drives which operation. Sources are \"\u003cdevice\u003e:\u003ckind\u003e/\u003cindex\u003e\" — keyboard:key/\u003cHID usage\u003e, and axis/button/value on the devices. Read once at startup; restart the game to apply edits.",
+  "bindings": [
+    {
+      "value": "menu",
+      "source": "keyboard:key/41"
+    },
+    {
+      "value": "menu",
+      "source": "input.padDevice:button/9"
+    },
+    {
+      "value": "confirm",
+      "source": "keyboard:key/40"
+    },
+    {
+      "value": "confirm",
+      "source": "input.padDevice:button/1"
+    },
+    {
+      "value": "cancel",
+      "source": "keyboard:key/42"
+    },
+    {
+      "value": "cancel",
+      "source": "input.padDevice:button/0"
+    },
+    {
+      "value": "up",
+      "source": "keyboard:key/82"
+    },
+    {
+      "value": "up",
+      "source": "input.padDevice:button/12"
+    },
+    {
+      "value": "down",
+      "source": "keyboard:key/81"
+    },
+    {
+      "value": "down",
+      "source": "input.padDevice:button/13"
+    },
+    {
+      "value": "left",
+      "source": "keyboard:key/80"
+    },
+    {
+      "value": "left",
+      "source": "input.padDevice:button/14"
+    },
+    {
+      "value": "right",
+      "source": "keyboard:key/79"
+    },
+    {
+      "value": "right",
+      "source": "input.padDevice:button/15"
+    },
+    {
+      "value": "cursorY",
+      "source": "input.padDevice:axis/1"
+    },
+    {
+      "value": "up",
+      "source": "input.stickDevice:button/8"
+    },
+    {
+      "value": "down",
+      "source": "input.stickDevice:button/9"
+    },
+    {
+      "value": "left",
+      "source": "input.stickDevice:button/10"
+    },
+    {
+      "value": "right",
+      "source": "input.stickDevice:button/11"
+    }
+  ]
+}

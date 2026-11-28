@@ -44,5 +44,5 @@ func runApplication() error {
 	cfg.SetIcon("ui/images/icon.png")
 	cfg.SetLocator(locator)
 	cfg.SetAudioEnabled(true)
-	return nativeapp.Run(cfg, app.NewLayeredController(gameController, uiController))
+	return nativeapp.Run(cfg, app.NewLayeredController(gameController, gameui.NewFrameHookController(), uiController))
 }

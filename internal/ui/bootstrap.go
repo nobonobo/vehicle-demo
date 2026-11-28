@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"example.com/nobo/vehicle-demo/internal/game/input"
 	"example.com/nobo/vehicle-demo/internal/ui/global"
 	"github.com/mokiat/lacking/game"
 	"github.com/mokiat/lacking/ui"
@@ -17,6 +18,7 @@ func BootstrapApplication(window *ui.Window, gameController *game.Controller, co
 	scope = co.TypedValueScope(scope, global.State{
 		Engine:      engine,
 		ResourceSet: engine.CreateResourceSet(),
+		Input:       input.New(),
 	})
 	co.Initialize(scope, co.New(component, nil))
 }

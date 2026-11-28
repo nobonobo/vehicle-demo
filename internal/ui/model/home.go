@@ -33,4 +33,20 @@ func (m *HomeModel) SetScene(scene *HomeScene) {
 
 type HomeScene struct {
 	Scene *game.Scene
+
+	// Session is the currently active home screen component
+	// (nil while the home view is not shown). The scene's
+	// fixed-update closure dispatches to it, like the play
+	// scene's Session.
+	Session HomeSession
+}
+
+// HomeSession is the per-entry controller for the home
+// scene: the home screen component sets it on entry and
+// clears it on exit.
+type HomeSession interface {
+	// OnFixedUpdate polls the gamepad's menu input (the
+	// input provider has already been advanced for the step
+	// by the scene's fixed-update closure).
+	OnFixedUpdate(elapsedSeconds float64)
 }

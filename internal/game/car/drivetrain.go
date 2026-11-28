@@ -22,7 +22,12 @@ import (
 // converter simulation). Below idle speed the clutch is assumed to
 // slip: the revs stay at idle and the engine still delivers its
 // idle-speed torque, so the car can pull away from a standstill.
-// While the engine is disconnected (neutral, or mid-shift with the
+// While the clutch pedal is held down the drivetrain is treated
+// exactly as in neutral — the engine is decoupled, the total ratio
+// reads zero and a gear selection readies the engagement the way
+// leaving neutral does — except that the selected gear itself (and
+// its display) does not change. While the engine is disconnected
+// (neutral, or mid-shift with the
 // clutch open) the revs are integrated freely instead: the net
 // engine torque accelerates the engine's own rotational inertia
 // (EngineParams.Inertia), so blips rise and revs fall at the rate
@@ -43,6 +48,12 @@ type Drivetrain struct {
 	shiftTimer float64
 	engaging   bool
 	engageTime float64
+
+	// The clutch pedal (see SetClutch): while it is held
+	// past the open threshold the engine is decoupled, as
+	// in neutral.
+	clutch     float64
+	clutchOpen bool
 }
 
 // NewDrivetrain returns a drivetrain in first gear at idle speed.
@@ -72,14 +83,15 @@ func (d *Drivetrain) ApplyParams(engine EngineParams, gearbox GearboxParams) {
 // Reset returns to first gear at idle speed, with no shift in
 // progress.
 func (d *Drivetrain) Reset() {
+	// The drivetrain starts in neutral: the driver picks a
+	// gear (or reverse) before the car can move.
 	d.gear = 0
-	if len(d.gearbox.GearRatios) > 0 {
-		d.gear = 1
-	}
 	d.rpm = d.engine.IdleRPM
 	d.shiftTimer = 0
 	d.engaging = false
 	d.engageTime = 0
+	d.clutch = 0
+	d.clutchOpen = false
 }
 
 // Gear returns the current gear: -1 reverse, 0 neutral, 1..n
@@ -128,7 +140,7 @@ func (d *Drivetrain) Engaging() bool {
 // by the cut.
 func (d *Drivetrain) ShiftUp() {
 	if d.gear < len(d.gearbox.GearRatios) {
-		fromNeutral := d.gear == 0
+		fromNeutral := d.gear == 0 || d.clutchOpen
 		d.gear++
 		d.shiftTimer = d.gearbox.ShiftTime
 		if fromNeutral {
@@ -144,7 +156,7 @@ func (d *Drivetrain) ShiftUp() {
 // ShiftUp.
 func (d *Drivetrain) ShiftDown() {
 	if d.gear > -1 {
-		fromNeutral := d.gear == 0
+		fromNeutral := d.gear == 0 || d.clutchOpen
 		d.gear--
 		d.shiftTimer = d.gearbox.ShiftTime
 		if fromNeutral {
@@ -155,10 +167,84 @@ func (d *Drivetrain) ShiftDown() {
 	}
 }
 
+// ShiftTo selects a gear directly (an H-pattern gate, or the
+// reverse toggle): -1 reverse, 0 neutral, 1..n forward,
+// clamped to the gears the gearbox offers. Selecting the
+// current gear does nothing. A change behaves like a
+// sequential shift to that gear: the drive torque is cut for
+// the shift time and the clutch then engages, except out of
+// neutral, where the engagement starts at once (see ShiftUp).
+func (d *Drivetrain) ShiftTo(gear int) {
+	if gear < -1 {
+		gear = -1
+	}
+	if gear > len(d.gearbox.GearRatios) {
+		gear = len(d.gearbox.GearRatios)
+	}
+	if gear == d.gear {
+		return
+	}
+	fromNeutral := d.gear == 0 || d.clutchOpen
+	d.gear = gear
+	d.engaging = false
+	d.shiftTimer = d.gearbox.ShiftTime
+	if fromNeutral && gear != 0 {
+		d.shiftTimer = 0
+		d.engaging = true
+		d.engageTime = 0
+	}
+}
+
+// clutchFullOpen is the pedal travel at which the clutch
+// counts as fully open (decoupled). Between released and
+// there, the clutch slips with a capacity that shrinks as
+// the pedal goes down — the bite the driver can hold —
+// reaching zero at clutchFullOpen, where the drivetrain is
+// treated exactly as in neutral.
+const clutchFullOpen = 0.85
+
+// SetClutch sets the clutch pedal position, 0 (released) to
+// 1 (fully pressed). Past clutchFullOpen the drivetrain is
+// treated exactly as in neutral (the engine is decoupled:
+// DriveTorque free-revs and returns no torque, and
+// TotalRatio reads zero), except that the selected gear —
+// and its display — stays as it is. Partway down, the
+// clutch slips with a pedal-metered capacity (see
+// DriveTorque's half-clutch branch), so the driver can
+// hold the bite point. Releasing the pedal fully in gear
+// starts the engagement phase, like letting the clutch out
+// after a shift, so the revs settle through the clutch
+// instead of snapping onto the wheels.
+func (d *Drivetrain) SetClutch(amount float64) {
+	if amount < 0 {
+		amount = 0
+	}
+	if amount > 1 {
+		amount = 1
+	}
+	wasOpen := d.clutchOpen
+	d.clutch = amount
+	d.clutchOpen = amount >= clutchFullOpen
+	if wasOpen && !d.clutchOpen && d.gear != 0 && d.shiftTimer <= 0 {
+		d.engaging = true
+		d.engageTime = 0
+	}
+}
+
+// ClutchOpen reports whether the clutch pedal is currently
+// decoupling the engine.
+func (d *Drivetrain) ClutchOpen() bool {
+	return d.clutchOpen
+}
+
 // TotalRatio is the overall reduction between the engine and the
 // wheels in the current gear: the gear ratio times the final
-// drive ratio. It is 0 in neutral.
+// drive ratio. It is 0 in neutral — and while the clutch pedal is
+// held down, when the drivetrain is treated as in neutral.
 func (d *Drivetrain) TotalRatio() float64 {
+	if d.clutchOpen {
+		return 0
+	}
 	switch {
 	case d.gear > 0:
 		return d.gearbox.GearRatios[d.gear-1] * d.gearbox.FinalDriveRatio
@@ -228,10 +314,38 @@ func (d *Drivetrain) DriveTorque(elapsedSeconds, throttle, drivenSpin float64, d
 		}
 	}
 
+	if d.clutchOpen {
+		// The pedal is down: the engine is decoupled and
+		// free-revs on its own inertia, whatever gear is
+		// selected. An engagement in progress waits here:
+		// it resumes when the pedal comes back up.
+		d.freeRev(elapsedSeconds, throttle)
+		return 0
+	}
+
 	if d.gear == 0 {
 		// Neutral: disconnected, free-revving on inertia.
 		d.freeRev(elapsedSeconds, throttle)
 		return 0
+	}
+
+	if d.clutch > 0 {
+		// Half-clutch: the pedal meters how much torque
+		// the clutch can transmit, so holding it partway
+		// holds the slip — the engine is pulled toward
+		// the wheels through a capacity that shrinks as
+		// the pedal goes down, and what gets through
+		// drives the car.
+		capacity := d.peakTorque() * 1.5 * (1 - d.clutch/clutchFullOpen)
+		clutch := d.slipStep(elapsedSeconds, throttle, drivenSpin, capacity)
+		if drivenWheels <= 0 {
+			return 0
+		}
+		direction := 1.0
+		if d.gear < 0 {
+			direction = -1.0
+		}
+		return -direction * clutch * d.TotalRatio() / float64(drivenWheels)
 	}
 
 	if d.engaging {
@@ -379,6 +493,38 @@ func (d *Drivetrain) engageStep(elapsedSeconds, throttle, drivenSpin float64) (b
 	d.rpm = omega * 60.0 / (2.0 * math.Pi)
 	d.rpm = math.Min(math.Max(d.rpm, d.engine.IdleRPM), d.engine.MaxRPM*1.05)
 	return math.Abs(targetOmega-omega) <= engageLockBand, clutch
+}
+
+// slipStep advances one step of pedal-metered slipping: the
+// same engagement physics as engageStep, but the capacity
+// comes from the pedal position and there is no forced
+// lock — holding the pedal holds the slip. It returns the
+// torque the clutch applies to the engine; the reaction to
+// it is what drives the wheels.
+func (d *Drivetrain) slipStep(elapsedSeconds, throttle, drivenSpin, capacity float64) float64 {
+	ratio := d.TotalRatio()
+	target := math.Max(d.engine.IdleRPM, math.Abs(drivenSpin)*ratio*60.0/(2.0*math.Pi))
+
+	omega := d.rpm * 2.0 * math.Pi / 60.0
+	targetOmega := target * 2.0 * math.Pi / 60.0
+	delta := targetOmega - omega
+	clutch := math.Min(math.Max(delta*capacity/engageLockBand, -capacity), capacity)
+	var net float64
+	if d.rpm >= d.engine.MaxRPM {
+		net = -d.engine.EngineBraking
+	} else {
+		net = d.TorqueAt(d.rpm)*throttle - d.engine.EngineBraking*d.brakingFraction()
+	}
+	inertia := math.Max(d.engine.Inertia, 0.01)
+	step := (net + clutch) / inertia * elapsedSeconds
+	// Never overshoot the target when moving towards it.
+	if (delta > 0 && step > delta) || (delta < 0 && step < delta) {
+		step = delta
+	}
+	omega += step
+	d.rpm = omega * 60.0 / (2.0 * math.Pi)
+	d.rpm = math.Min(math.Max(d.rpm, d.engine.IdleRPM), d.engine.MaxRPM*1.05)
+	return clutch
 }
 
 // EffectiveWheelInertia returns the inertia in kg·m² that the

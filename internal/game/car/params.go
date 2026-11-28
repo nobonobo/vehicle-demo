@@ -204,59 +204,17 @@ type KeyboardParams struct {
 	SteeringSpeedLimitEnabled bool    `json:"steeringSpeedLimitEnabled"`
 }
 
-// GamepadLayout maps each driving action to a gamepad binding
-// string "index:source:modifier", for example "0:axis0:-" (steer
-// left on the primary pad's left stick) or "0:button7:+"
-// (throttle on the primary pad's RT). The index is the gamepad
-// number 0..3 ("*" matches any); the source is axisN or buttonN
-// in the standard-layout numbering (axis 0/1 = left stick, 2/3 =
-// right stick, 4/5 = triggers; button 0..3 = A/B/X/Y, 4/5 =
-// LB/RB, 6/7 = LT/RT, 8/9 = Back/Start, 10/11 = stick presses,
-// 12..15 = D-pad). The modifier is "-" or "+" for an axis half,
-// "+" for an analog button (0..1), "bool" for a digital button.
-// An empty string means the action is unbound.
-type GamepadLayout struct {
-	Left      string `json:"left"`
-	Right     string `json:"right"`
-	Throttle  string `json:"throttle"`
-	Brake     string `json:"brake"`
-	ShiftUp   string `json:"shift-up"`
-	ShiftDown string `json:"shift-down"`
-	Camera    string `json:"camera"`
-	Recover   string `json:"recover"`
-	Menu      string `json:"menu"`
-	Action    string `json:"action"`
-}
-
-// DefaultGamepadLayout is the layout the game shipped with: left
-// stick steers, RT accelerates, LT brakes, D-pad up/down selects
-// Drive/Reverse, RB cycles the camera, Start opens the menu.
-func DefaultGamepadLayout() GamepadLayout {
-	return GamepadLayout{
-		Left:      "*:axis0:-",
-		Right:     "*:axis0:+",
-		Throttle:  "*:button7:+",
-		Brake:     "*:button6:+",
-		ShiftUp:   "*:button12:bool",
-		ShiftDown: "*:button13:bool",
-		Camera:    "*:button5:bool",
-		Recover:   "",
-		Menu:      "*:button9:bool",
-		Action:    "*:button0:bool",
-	}
-}
-
 // GamepadParams is the gamepad setup. Enabled turns gamepad input
 // on (a connected standard-layout gamepad then drives alongside
 // the keyboard); Deadzone is the left-stick deadzone, the stick
-// deflection around centre that is ignored (0..0.5). Layout maps
-// each driving action to a gamepad binding (see GamepadLayout);
-// it is live-applied, so editing input.json remaps the pad
-// without a restart.
+// deflection around centre that is ignored (0..0.5). The bindings
+// themselves are fixed in the input layer (internal/game/input),
+// which is built on inputkit: left stick steers, the triggers are
+// the pedals, LB / RB shift, Y recovers, the right stick press
+// cycles the camera, Start opens the menu and B confirms it.
 type GamepadParams struct {
-	Enabled  bool          `json:"enabled"`
-	Deadzone float64       `json:"deadzone"`
-	Layout   GamepadLayout `json:"layout"`
+	Enabled  bool    `json:"enabled"`
+	Deadzone float64 `json:"deadzone"`
 }
 
 // CameraViewKind selects how a camera view is positioned.
@@ -447,7 +405,6 @@ func DefaultInputParams() InputParams {
 		Gamepad: GamepadParams{
 			Enabled:  true,
 			Deadzone: 0.08,
-			Layout:   DefaultGamepadLayout(),
 		},
 	}
 }
@@ -625,15 +582,6 @@ func (p InputParams) Validate() error {
 func (p GamepadParams) Validate() error {
 	if p.Deadzone < 0 || p.Deadzone >= 0.5 {
 		return fmt.Errorf("gamepad deadzone must be in [0, 0.5), got %v", p.Deadzone)
-	}
-	for _, binding := range []string{
-		p.Layout.Left, p.Layout.Right, p.Layout.Throttle, p.Layout.Brake,
-		p.Layout.ShiftUp, p.Layout.ShiftDown, p.Layout.Camera,
-		p.Layout.Recover, p.Layout.Menu, p.Layout.Action,
-	} {
-		if err := validateGamepadBinding(binding); err != nil {
-			return err
-		}
 	}
 	return nil
 }

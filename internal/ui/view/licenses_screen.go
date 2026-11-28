@@ -7,7 +7,6 @@ import (
 	"github.com/mokiat/lacking/ui/layout"
 	"github.com/mokiat/lacking/ui/std"
 
-	"example.com/nobo/vehicle-demo/internal/game/car"
 	"example.com/nobo/vehicle-demo/internal/ui/model"
 	"example.com/nobo/vehicle-demo/internal/ui/widget"
 	"example.com/nobo/vehicle-demo/resources"
@@ -23,23 +22,13 @@ type licensesScreenComponent struct {
 	co.BaseComponent
 
 	appModel *model.ApplicationModel
-
-	// The gamepad action binding (input.json layout.action), so
-	// the Back button can be confirmed with the gamepad, like the
-	// other menus. The keyboard uses Enter / Escape.
-	actionIndex  int
-	actionButton ui.GamepadButton
 }
 
 var _ ui.ElementKeyboardHandler = (*licensesScreenComponent)(nil)
-var _ ui.ElementGamepadHandler = (*licensesScreenComponent)(nil)
 
 func (c *licensesScreenComponent) OnCreate() {
 	componentData := co.GetData[LicensesScreenData](c.Properties())
 	c.appModel = componentData.AppModel
-
-	inputParams, _ := car.LoadInputParamsOrDefault()
-	c.actionIndex, c.actionButton = car.GamepadActionButton(inputParams.Gamepad.Layout)
 }
 
 func (c *licensesScreenComponent) Render() co.Instance {
@@ -185,18 +174,6 @@ func (c *licensesScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.
 		return false
 	}
 	if event.Code == ui.KeyCodeEnter || event.Code == ui.KeyCodeEscape {
-		c.onBackClicked()
-		return true
-	}
-	return false
-}
-
-// OnGamepadEvent confirms the Back button with the gamepad
-// action binding from input.json.
-func (c *licensesScreenComponent) OnGamepadEvent(element *ui.Element, event ui.GamepadEvent) bool {
-	if event.Action == ui.GamepadActionButtonDown &&
-		c.actionButton != ui.GamepadButtonNone && event.Button == c.actionButton &&
-		(c.actionIndex < 0 || c.actionIndex == event.Index) {
 		c.onBackClicked()
 		return true
 	}

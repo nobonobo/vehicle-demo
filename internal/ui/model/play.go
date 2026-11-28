@@ -39,11 +39,11 @@ func (m *PlayModel) SetScene(scene *PlayScene) {
 // itself is cached across Home -> Play re-entries, but the
 // component is recreated on every entry, so without this the new
 // component's input would never reach the car (the old closure
-// would keep driving from the deleted component's stale key
-// state, and the escape menu could no longer pause the car).
+// would keep driving from the deleted component's stale state,
+// and the escape menu could no longer pause the car). While the
+// escape menu is open the component's OnFixedUpdate returns
+// early, which is what pauses the car.
 type PlaySession interface {
-	// Paused reports whether the escape menu is open.
-	Paused() bool
 	// OnFixedUpdate advances the car, the camera, the params
 	// reload and the suspension log for one fixed step.
 	OnFixedUpdate(elapsedSeconds float64)

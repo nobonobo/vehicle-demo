@@ -7,7 +7,12 @@ import (
 
 func testDrivetrain() *Drivetrain {
 	params := DefaultVehicleParams()
-	return NewDrivetrain(params.Engine, params.Gearbox)
+	d := NewDrivetrain(params.Engine, params.Gearbox)
+	// Production starts in neutral; most tests exercise
+	// in-gear behaviour, so start them in first, engaged
+	// (the state the old default produced).
+	d.gear = 1
+	return d
 }
 
 // spinForRPM converts an engine speed in the drivetrain's current
@@ -244,7 +249,7 @@ func TestFreeRevInertia(t *testing.T) {
 		params := DefaultVehicleParams()
 		params.Engine.Inertia = inertia
 		d := NewDrivetrain(params.Engine, params.Gearbox)
-		d.ShiftDown() // 1 -> N
+		// (starts in neutral)
 		for range 10 {
 			d.DriveTorque(0.01, 1.0, 0, 4)
 		}
@@ -266,7 +271,7 @@ func TestFreeRevInertia(t *testing.T) {
 func TestFreeRevDecay(t *testing.T) {
 	params := DefaultVehicleParams()
 	d := NewDrivetrain(params.Engine, params.Gearbox)
-	d.ShiftDown() // 1 -> N
+	// (starts in neutral)
 	d.rpm = 4000
 	for range 10 {
 		d.DriveTorque(0.016, 0, 0, 4)
@@ -295,6 +300,7 @@ func TestShiftEngagementInertia(t *testing.T) {
 		params := DefaultVehicleParams()
 		params.Engine.Inertia = inertia
 		d := NewDrivetrain(params.Engine, params.Gearbox)
+		d.gear = 1 // start engaged in 1st, as the old default did
 		spin := spinForRPM(d, 4500)
 		d.DriveTorque(0.016, 0, spin, 4) // engaged at 4500 in 1st
 		d.ShiftUp()                      // 1 -> 2
@@ -368,5 +374,144 @@ func TestLaunchFromNeutralRevs(t *testing.T) {
 	}
 	if d.RPM() >= revved {
 		t.Errorf("revs %v after slipping, want below the revved %v", d.RPM(), revved)
+	}
+}
+
+func TestShiftTo(t *testing.T) {
+	d := testDrivetrain() // starts in first gear
+	d.ShiftTo(4)
+	if d.Gear() != 4 {
+		t.Errorf("got gear %d, want 4", d.Gear())
+	}
+	d.ShiftTo(4) // selecting the current gear is a no-op
+	if d.Gear() != 4 {
+		t.Errorf("got gear %d, want 4", d.Gear())
+	}
+	d.ShiftTo(99) // clamps to the top gear
+	if want := len(d.gearbox.GearRatios); d.Gear() != want {
+		t.Errorf("got gear %d, want %d (top)", d.Gear(), want)
+	}
+	d.ShiftTo(-1)
+	if d.Gear() != -1 {
+		t.Errorf("got gear %d, want -1 (reverse)", d.Gear())
+	}
+	d.ShiftTo(0)
+	if d.Gear() != 0 {
+		t.Errorf("got gear %d, want 0 (neutral)", d.Gear())
+	}
+	// Leaving neutral starts the engagement at once.
+	d.ShiftTo(2)
+	if d.Gear() != 2 || !d.Engaging() {
+		t.Errorf("got gear %d engaging %v, want 2 and engaging", d.Gear(), d.Engaging())
+	}
+}
+
+func TestClutchPedal(t *testing.T) {
+	d := testDrivetrain()
+	spin := spinForRPM(d, 3000)
+	if torque := d.DriveTorque(0.016, 1.0, spin, 4); torque == 0 {
+		t.Fatalf("expected drive torque in gear, got 0")
+	}
+	d.SetClutch(1)
+	if !d.ClutchOpen() {
+		t.Fatalf("clutch should be open with the pedal down")
+	}
+	if torque := d.DriveTorque(0.016, 1.0, spin, 4); torque != 0 {
+		t.Errorf("clutch open: got torque %v, want 0", torque)
+	}
+	d.SetClutch(0)
+	if d.ClutchOpen() {
+		t.Errorf("clutch should be closed with the pedal up")
+	}
+	if !d.Engaging() {
+		t.Errorf("releasing the clutch in gear should start the engagement")
+	}
+}
+
+// TestHalfClutch pins the pedal-metered slip: partway down
+// the clutch is neither fully open nor rigid — torque
+// reaches the wheels through a capacity the pedal sets,
+// the revs are pulled toward the wheels only gradually,
+// and holding the pedal with the throttle open holds the
+// slip instead of locking up.
+func TestHalfClutch(t *testing.T) {
+	d := testDrivetrain()
+	d.SetClutch(0.45)
+	if d.ClutchOpen() {
+		t.Fatalf("half pedal should not count as fully open")
+	}
+	if d.TotalRatio() == 0 {
+		t.Fatalf("half pedal should still couple through the gear ratio")
+	}
+
+	// Rev the engine with the clutch fully down, wheels held.
+	d.SetClutch(1)
+	for i := 0; i < 60; i++ {
+		d.DriveTorque(1.0/60, 1.0, 0, 4)
+	}
+	if d.RPM() < 4000 {
+		t.Fatalf("free rev should have climbed, got %v", d.RPM())
+	}
+
+	// Hold the bite at a standstill: torque reaches the
+	// wheels, and one step does not snap the revs onto the
+	// (stationary) wheels.
+	d.SetClutch(0.45)
+	before := d.RPM()
+	torque := d.DriveTorque(1.0/60, 1.0, 0, 4)
+	if torque == 0 {
+		t.Errorf("half-clutch should transmit torque to the wheels")
+	}
+	if d.RPM() < before-500 {
+		t.Errorf("one slip step dropped the revs %v -> %v (snap, not slip)", before, d.RPM())
+	}
+
+	// Two seconds of held bite with the throttle open: the
+	// slip persists — the revs stay well above the wheel
+	// speed instead of being dragged to a lock.
+	for i := 0; i < 120; i++ {
+		d.DriveTorque(1.0/60, 1.0, 0, 4)
+	}
+	if d.RPM() < 2500 {
+		t.Errorf("held half-clutch should keep slipping, revs fell to %v", d.RPM())
+	}
+
+	// Fully releasing completes the engagement: the revs
+	// settle onto the wheels (idle at a standstill).
+	d.SetClutch(0)
+	for i := 0; i < 120; i++ {
+		d.DriveTorque(1.0/60, 0, 0, 4)
+	}
+	if d.RPM() > 1000 {
+		t.Errorf("released clutch should settle at idle, got %v", d.RPM())
+	}
+}
+
+// TestClutchTreatedAsNeutral pins the rule that a held
+// clutch pedal makes the drivetrain behave exactly as in
+// neutral, without changing the selected gear (or its
+// label).
+func TestClutchTreatedAsNeutral(t *testing.T) {
+	d := testDrivetrain()
+	d.ShiftTo(3)
+	if d.TotalRatio() == 0 {
+		t.Fatalf("gear 3 should have a total ratio")
+	}
+	d.SetClutch(1)
+	if got := d.TotalRatio(); got != 0 {
+		t.Errorf("clutch open: TotalRatio = %v, want 0 (as in neutral)", got)
+	}
+	if d.Gear() != 3 || d.GearLabel() != "3" {
+		t.Errorf("clutch open: gear = %v (%v), want 3 (3)", d.Gear(), d.GearLabel())
+	}
+	// Selecting a gear with the pedal down readies the
+	// engagement at once, the way leaving neutral does.
+	d.ShiftTo(4)
+	if !d.Engaging() {
+		t.Errorf("selecting a gear with the clutch down should ready the engagement")
+	}
+	d.SetClutch(0)
+	if got := d.TotalRatio(); got == 0 {
+		t.Errorf("clutch released: TotalRatio = 0, want gear 4's ratio")
 	}
 }

@@ -1,6 +1,8 @@
 package view
 
 import (
+	"time"
+
 	"github.com/mokiat/gog/opt"
 	"github.com/mokiat/gomath/sprec"
 	"github.com/mokiat/lacking/game"
@@ -12,8 +14,8 @@ import (
 	"github.com/mokiat/lacking/ui/layout"
 	"github.com/mokiat/lacking/ui/std"
 
-	"example.com/nobo/vehicle-demo/internal/game/car"
 	"example.com/nobo/vehicle-demo/internal/game/data"
+	"example.com/nobo/vehicle-demo/internal/game/input"
 	"example.com/nobo/vehicle-demo/internal/ui/global"
 	"example.com/nobo/vehicle-demo/internal/ui/model"
 	"example.com/nobo/vehicle-demo/internal/ui/widget"
@@ -41,22 +43,23 @@ type homeScreenComponent struct {
 	homeModel    *model.HomeModel
 	playModel    *model.PlayModel
 
-	// Menu navigation (keyboard arrows / gamepad D-pad and
-	// sticks move the selection, Enter / the gamepad action
-	// binding confirms it). The action binding is resolved from
-	// input.json, like on the play screen.
-	nav          menuNavigator
-	actionIndex  int
-	actionButton ui.GamepadButton
+	// Menu navigation: the application operations (up /
+	// down / confirm) are polled from the inputkit
+	// provider in OnFixedUpdate, whatever device they are
+	// bound to in uimapping.json.
+	nav menuNavigator
+
+	// input is the game's inputkit provider (global state).
+	input *input.Provider
 }
 
-var _ ui.ElementKeyboardHandler = (*homeScreenComponent)(nil)
-var _ ui.ElementGamepadHandler = (*homeScreenComponent)(nil)
+var _ model.HomeSession = (*homeScreenComponent)(nil)
 
 func (c *homeScreenComponent) OnCreate() {
 	globalState := co.TypedValue[global.State](c.Scope())
 	c.engine = globalState.Engine
 	c.resourceSet = globalState.ResourceSet
+	c.input = globalState.Input
 
 	componentData := co.GetData[HomeScreenData](c.Properties())
 	c.appModel = componentData.AppModel
@@ -66,20 +69,47 @@ func (c *homeScreenComponent) OnCreate() {
 	c.playModel = componentData.PlayModel
 
 	c.nav = newMenuNavigator(3)
-	inputParams, _ := car.LoadInputParamsOrDefault()
-	c.actionIndex, c.actionButton = car.GamepadActionButton(inputParams.Gamepad.Layout)
 
 	homeScene := c.homeModel.Scene()
 	if homeScene == nil {
 		homeScene = c.createScene()
 		c.homeModel.SetScene(homeScene)
 	}
+	homeScene.Session = c
 	c.engine.SetActiveScene(homeScene.Scene)
 	c.engine.ResetDeltaTime()
 }
 
 func (c *homeScreenComponent) OnDelete() {
+	if homeScene := c.homeModel.Scene(); homeScene != nil {
+		homeScene.Session = nil
+	}
 	c.engine.SetActiveScene(nil)
+}
+
+// OnFixedUpdate polls the application operations for menu
+// operation: confirm activates the selected item and up /
+// down move the selection. The scene's fixed-update
+// closure has already advanced the input provider for
+// this step.
+func (c *homeScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
+	if c.input == nil {
+		return
+	}
+	if c.input.ActionPressed() {
+		c.activateMenuItem()
+		return
+	}
+	delta := 0
+	if c.input.NavUpPressed() {
+		delta = -1
+	}
+	if c.input.NavDownPressed() {
+		delta = 1
+	}
+	if delta != 0 && c.nav.ApplyMove(delta) {
+		c.Invalidate()
+	}
 }
 
 func (c *homeScreenComponent) Render() co.Instance {
@@ -177,9 +207,25 @@ func (c *homeScreenComponent) createScene() *model.HomeScene {
 		scene.PlayAnimation(playback)
 	}
 
-	return &model.HomeScene{
+	homeScene := &model.HomeScene{
 		Scene: scene,
 	}
+	// The fixed-update closure dispatches to the currently
+	// active component through the scene's Session, so a
+	// re-entry (which recreates the component but reuses this
+	// scene) keeps working. It advances the input provider
+	// once per step before dispatching.
+	scene.SubscribeFixedUpdate(func(elapsedTime time.Duration) {
+		session := homeScene.Session
+		if session == nil {
+			return
+		}
+		if c.input != nil {
+			c.input.Update()
+		}
+		session.OnFixedUpdate(elapsedTime.Seconds())
+	})
+	return homeScene
 }
 
 func (c *homeScreenComponent) createCamera(scene *graphics.Scene) *graphics.Camera {
@@ -205,41 +251,6 @@ func (c *homeScreenComponent) activateMenuItem() {
 	case 2:
 		c.onExitClicked()
 	}
-}
-
-func (c *homeScreenComponent) OnKeyboardEvent(element *ui.Element, event ui.KeyboardEvent) bool {
-	delta, action, handled := c.nav.HandleKey(event)
-	if !handled {
-		return false
-	}
-	if action {
-		c.activateMenuItem()
-	} else if c.nav.ApplyMove(delta) {
-		c.Invalidate()
-	}
-	return true
-}
-
-func (c *homeScreenComponent) OnGamepadEvent(element *ui.Element, event ui.GamepadEvent) bool {
-	if delta, handled := c.nav.HandleStick(event); handled {
-		if c.nav.ApplyMove(delta) {
-			c.Invalidate()
-		}
-		return true
-	}
-	if event.Action == ui.GamepadActionButtonDown &&
-		c.actionButton != ui.GamepadButtonNone && event.Button == c.actionButton &&
-		(c.actionIndex < 0 || c.actionIndex == event.Index) {
-		c.activateMenuItem()
-		return true
-	}
-	if delta, handled := c.nav.HandleButton(event); handled {
-		if c.nav.ApplyMove(delta) {
-			c.Invalidate()
-		}
-		return true
-	}
-	return false
 }
 
 func (c *homeScreenComponent) onPlayClicked() {

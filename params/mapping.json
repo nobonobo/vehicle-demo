@@ -1,0 +1,126 @@
+{
+  "comment": "Input bindings for the inputkit layer: which device field (source) drives which value. Sources are \"\u003cdevice\u003e:\u003ckind\u003e/\u003cindex\u003e\" — keyboard:key/\u003cHID usage\u003e, and axis/button/value on the devices. The keyboard ramp times and the gamepad left-stick deadzone are NOT here: they come from input.json and are applied over these bindings at runtime. Read once at startup; restart the game to apply edits.",
+  "bindings": [
+    {
+      "value": "steering",
+      "source": "keyboard:key/80",
+      "scale": -1
+    },
+    {
+      "value": "steering",
+      "source": "keyboard:key/79"
+    },
+    {
+      "value": "throttle",
+      "source": "keyboard:key/82"
+    },
+    {
+      "value": "brake",
+      "source": "keyboard:key/81"
+    },
+    {
+      "value": "shiftUp",
+      "source": "keyboard:key/7"
+    },
+    {
+      "value": "shiftDown",
+      "source": "keyboard:key/27"
+    },
+    {
+      "value": "recover",
+      "source": "keyboard:key/21"
+    },
+    {
+      "value": "steering",
+      "source": "input.padDevice:axis/0"
+    },
+    {
+      "value": "throttle",
+      "source": "input.padDevice:value/7"
+    },
+    {
+      "value": "brake",
+      "source": "input.padDevice:value/6"
+    },
+    {
+      "value": "shiftUp",
+      "source": "input.padDevice:button/5"
+    },
+    {
+      "value": "shiftDown",
+      "source": "input.padDevice:button/4"
+    },
+    {
+      "value": "recover",
+      "source": "input.padDevice:button/3"
+    },
+    {
+      "value": "camera",
+      "source": "input.padDevice:button/11"
+    },
+    {
+      "value": "handbrake",
+      "source": "input.padDevice:button/1"
+    },
+    {
+      "value": "steering",
+      "source": "diysteering.DIYControllerDevice:axis/0"
+    },
+    {
+      "value": "handbrake",
+      "source": "input.stickDevice:axis/0",
+      "deadzone": 0.05,
+      "saturation": 0.48
+    },
+    {
+      "value": "throttle",
+      "source": "input.stickDevice:axis/1",
+      "deadzone": 0.02,
+      "saturation": 0.85
+    },
+    {
+      "value": "brake",
+      "source": "input.stickDevice:axis/2",
+      "deadzone": 0.07,
+      "saturation": 0.82
+    },
+    {
+      "value": "clutch",
+      "source": "input.stickDevice:axis/3",
+      "deadzone": 0.13,
+      "saturation": 0.87
+    },
+    {
+      "value": "gear1",
+      "source": "input.stickDevice:button/0"
+    },
+    {
+      "value": "gear2",
+      "source": "input.stickDevice:button/1"
+    },
+    {
+      "value": "gear3",
+      "source": "input.stickDevice:button/2"
+    },
+    {
+      "value": "gear4",
+      "source": "input.stickDevice:button/3"
+    },
+    {
+      "value": "gear5",
+      "source": "input.stickDevice:button/4"
+    },
+    {
+      "value": "gear6",
+      "source": "input.stickDevice:button/5"
+    },
+    {
+      "value": "gear7",
+      "source": "input.stickDevice:button/6"
+    },
+    {
+      "value": "gearReverse",
+      "source": "input.stickDevice:button/7"
+    }
+  ]
+}
