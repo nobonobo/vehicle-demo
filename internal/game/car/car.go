@@ -307,14 +307,19 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 	}
 
 	// Tire model: each wheel's lateral force is clamped to the
-	// friction limit (mu * static normal force). The static load
-	// per wheel is the total weight shared equally over four
-	// wheels; load transfer is ignored for the clamp.
+	// friction limit (mu * static normal force on that wheel).
+	// The static load is distributed over the axles by the lever
+	// rule around the centre of mass, not shared equally over
+	// the four wheels: with an equal split, a front-heavy car
+	// saturates its front tires first and understeers at the
+	// limit while the rear tires still have grip in reserve.
+	// Load transfer within an axle is ignored for the clamp.
 	totalMass := d.params.Chassis.Mass + 4.0*(d.params.Wheels.Mass+d.params.Hubs.Mass)
-	maxTireForce := d.params.Wheels.Friction * totalMass * 9.8 / 4.0
+	axleShares := staticAxleShares(d.axesDef, com)
 
 	var axes []*Axis
-	for _, axisDef := range d.axesDef {
+	for axisIndex, axisDef := range d.axesDef {
+		maxTireForce := d.params.Wheels.Friction * totalMass * 9.8 * axleShares[axisIndex] / 2.0
 		springOffset := dprec.NewVec3(0.0, -axisDef.springLength, 0.0)
 
 		leftWheel, leftHub := d.createWheel(scene, info, axisDef, chassisBody, rejectGroup, springOffset, 1.0, axisDef.leftWheelDef, axisDef.leftHubDef, com)
@@ -536,6 +541,29 @@ func (c *Car) TotalMass() float64 {
 // total weight spread over four wheels), in newtons.
 func (c *Car) StaticWheelLoad() float64 {
 	return c.TotalMass() * 9.8 / 4.0
+}
+
+// staticAxleShares returns the share of the car's static weight
+// carried by each axle, in the order of the given definitions.
+// For two axles the shares follow the lever rule around the
+// centre of mass (the front axle carries the share the distance
+// to the rear axle dictates); any other axle count shares the
+// weight equally.
+func staticAxleShares(defs []*AxisDefinition, com dprec.Vec3) []float64 {
+	shares := make([]float64, len(defs))
+	if len(defs) == 2 {
+		frontZ := defs[0].position.Z
+		rearZ := defs[1].position.Z
+		if span := frontZ - rearZ; span > 0 {
+			shares[0] = (com.Z - rearZ) / span
+			shares[1] = (frontZ - com.Z) / span
+			return shares
+		}
+	}
+	for i := range shares {
+		shares[i] = 1.0 / float64(len(defs))
+	}
+	return shares
 }
 
 // WheelGroundStates snapshots the ground state of all four

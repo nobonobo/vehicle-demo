@@ -1,6 +1,8 @@
 package car
 
 import (
+	"math"
+
 	"github.com/mokiat/gomath/dprec"
 )
 
@@ -75,7 +77,14 @@ type CarSystem struct {
 	acceleration   float64
 	deceleration   float64
 	handbrake      float64
-	recover        bool
+	// rearDriveCut disconnects the rear axle from the
+	// drivetrain while the handbrake is pulled (see updateCar).
+	// rearCutHold counts the seconds since the handbrake was
+	// released while the cut is still in effect, as a fallback
+	// for ending the cut if the rear wheels never spin back up.
+	rearDriveCut bool
+	rearCutHold  float64
+	recover      bool
 	lightsOn       bool
 
 	// drivetrain is the engine and gearbox between the throttle
@@ -167,6 +176,8 @@ func (s *CarSystem) Reset() {
 	s.acceleration = 0
 	s.deceleration = 0
 	s.handbrake = 0
+	s.rearDriveCut = false
+	s.rearCutHold = 0
 	s.drivetrain.Reset()
 	s.prevShiftUp = false
 	s.prevShiftDown = false
@@ -318,24 +329,58 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 
 	groundStates := car.WheelGroundStates()
 
+	// Handbrake disconnect: while the handbrake is pulled, the
+	// rear axle is cut from the drivetrain, the way a rally car's
+	// handbrake releases the centre differential. The engine then
+	// drives the front wheels only, so it no longer fights the
+	// handbrake for the rears, and the locked rears no longer drag
+	// the driven-spin average (and the engine revs derived from
+	// it) down. The cut outlasts the handbrake itself: after the
+	// release, the rears rejoin only once the road load has spun
+	// them back up near the front wheels' spin (or the car is
+	// nearly stopped, or a second has passed, e.g. a rear wheel
+	// left hanging in the air), so the stopped rears never halve
+	// the average mid-recovery.
+	axes := car.Axes()
+	if s.handbrake > 0 && len(axes) > 1 {
+		s.rearDriveCut = true
+		s.rearCutHold = 0
+	} else if s.rearDriveCut {
+		s.rearCutHold += elapsedSeconds
+		front := axes[0]
+		rear := axes[len(axes)-1]
+		frontSpin := (front.LeftWheel().Velocity() + front.RightWheel().Velocity()) / 2
+		rearSpin := (rear.LeftWheel().Velocity() + rear.RightWheel().Velocity()) / 2
+		if s.rearCutHold > 1.0 || math.Abs(frontSpin) < 1.0 ||
+			math.Abs(rearSpin) >= 0.8*math.Abs(frontSpin) {
+			s.rearDriveCut = false
+		}
+	}
+
 	// Engine drive: the drivetrain turns the throttle and the
 	// driven wheels' average spin into a torque per driven wheel
 	// (all four wheels are driven, as they were by the direct
-	// drive it replaces). The torque becomes a spin change
-	// through the wheel inertia, the same application the direct
-	// drive used, with the engine and gearbox in between.
+	// drive it replaces, minus a rear axle cut by the handbrake).
+	// The torque becomes a spin change through the wheel inertia,
+	// the same application the direct drive used, with the engine
+	// and gearbox in between.
 	var spinSum float64
-	for _, axis := range car.Axes() {
+	drivenWheels := 0
+	for axisIndex, axis := range axes {
+		if s.rearDriveCut && axisIndex == len(axes)-1 {
+			continue
+		}
 		spinSum += axis.LeftWheel().Velocity() + axis.RightWheel().Velocity()
+		drivenWheels += 2
 	}
-	driveTorque := s.drivetrain.DriveTorque(elapsedSeconds, s.acceleration, spinSum/4.0, 4)
+	driveTorque := s.drivetrain.DriveTorque(elapsedSeconds, s.acceleration, spinSum/float64(drivenWheels), drivenWheels)
 	// The torque works against the wheels' inertia plus the
 	// engine's rotational inertia reflected through the gear
 	// ratio, so it spins the wheels up slower in low gears.
 	// While the clutch is still slipping (the engagement phase
 	// after a shift) the engine is decoupled, so only the
 	// wheels' own inertia applies.
-	driveInertia := s.drivetrain.EffectiveWheelInertia(car.WheelInertia(), 4)
+	driveInertia := s.drivetrain.EffectiveWheelInertia(car.WheelInertia(), drivenWheels)
 	if s.drivetrain.Engaging() || s.drivetrain.ClutchOpen() {
 		driveInertia = car.WheelInertia()
 	}
@@ -352,7 +397,11 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 
 		// Acceleration: the drivetrain's per-wheel spin change,
 		// computed once above (the same for every driven wheel).
+		// An axle cut by the handbrake receives none.
 		deltaVelocity := driveDeltaVelocity
+		if s.rearDriveCut && axisIndex == len(axes)-1 {
+			deltaVelocity = 0
+		}
 
 		leftWheelBody := axis.LeftWheel().Body()
 		rightWheelBody := axis.RightWheel().Body()
