@@ -149,6 +149,12 @@ type Spec struct {
 	// WidthWaveAmp + WidthWaveStraightAmp on long
 	// straights down to WidthWaveAmp near curvature.
 	WidthWaveStraightAmp float64
+	// WidthCornerScale widens the road in corners:
+	// the half width is multiplied by
+	// 1 + WidthCornerScale where the road is fully
+	// curved (0.5 makes corners 1.5x), fading to no
+	// widening on the straights.
+	WidthCornerScale float64
 	// Loop marks a closed circuit: the layout must
 	// end where it started. For a loop the generator
 	// guarantees the start and the goal agree — the
@@ -219,8 +225,9 @@ func (v vec3) unit() vec3 {
 }
 
 const (
-	shoulderDip = 0.16 // shoulder outer edge drop
-	railInset   = 0.28 // guardrail centreline sits this far inside the shoulder edge
+	shoulderDip  = 0.16 // shoulder outer edge drop
+	bankFootDrop = 0.02 // a bank's foot sits this far below the road frame
+	railInset    = 0.28 // guardrail centreline sits this far inside the shoulder edge
 )
 
 type sample struct {
@@ -376,12 +383,21 @@ func buildCenterline(spec Spec) []sample {
 			w = smoothstep(totalLen-spec.WidenStart, totalLen-spec.WidenFull, s.arcLen)
 		}
 		s.half = spec.HalfWidth + (spec.WidenHalf-spec.HalfWidth)*w
-		if spec.WidthWaveAmp > 0 {
-			amp := spec.WidthWaveAmp
-			if spec.WidthWaveStraightAmp > 0 {
-				amp += spec.WidthWaveStraightAmp * straightness(samples, i, spec.Loop)
+		if spec.WidthWaveAmp > 0 || spec.WidthCornerScale > 0 {
+			st := straightness(samples, i, spec.Loop)
+			if spec.WidthWaveAmp > 0 {
+				amp := spec.WidthWaveAmp + spec.WidthWaveStraightAmp*st
+				s.half += amp * math.Sin(2*math.Pi*spec.WidthWaveCycles*s.arcLen/totalLen)
 			}
-			s.half += amp * math.Sin(2*math.Pi*spec.WidthWaveCycles*s.arcLen/totalLen)
+			if spec.WidthCornerScale > 0 {
+				// Corners run wider: the half width
+				// scales up by the factor where the
+				// road is fully curved, fading back
+				// to 1 on the straights (the same
+				// straightness gate as the wave boost,
+				// inverted).
+				s.half *= 1 + spec.WidthCornerScale*(1-st)
+			}
 		}
 		s.shoulder = s.half + spec.ShoulderExtra
 		s.bench = math.Max(benchHalf, s.shoulder+2.5)
@@ -398,8 +414,17 @@ func buildCenterline(spec Spec) []sample {
 		}
 		s.up = up
 		s.right = cross(s.tan, up).unit()
-		s.edgeL = s.pos.add(s.right.scale(-s.shoulder)).add(up.scale(-shoulderDip)).y
-		s.edgeR = s.pos.add(s.right.scale(s.shoulder)).add(up.scale(-shoulderDip)).y
+		// The shoulder strip's outer edge sits this far
+		// below the road frame: the flat shoulder dips,
+		// a bank's foot lands almost level. edgeL/edgeR
+		// track the strip's real edge so the terrain
+		// can meet it.
+		edgeDrop := shoulderDip
+		if spec.ShoulderBank > 0 {
+			edgeDrop = bankFootDrop
+		}
+		s.edgeL = s.pos.add(s.right.scale(-s.shoulder)).add(up.scale(-edgeDrop)).y
+		s.edgeR = s.pos.add(s.right.scale(s.shoulder)).add(up.scale(-edgeDrop)).y
 	}
 	return samples
 }
@@ -599,21 +624,30 @@ func buildShoulder(samples []sample, bank float64) *meshBuilder {
 	for _, side := range []float64{-1, 1} {
 		var part *meshBuilder
 		if bank > 0 {
-			// The inner face rises to the crest over
-			// the first 40% of the shoulder; the outer
-			// side then runs out long and gentle,
-			// meeting the ground at the strip edge
-			// almost level, so the bank flows into
-			// the terrain instead of ending in a step.
+			// The inner face is steep: it climbs to
+			// the crest within the first 20% of the
+			// shoulder, a cut-bank wall beside the
+			// road. The outer side runs out long and
+			// gentle to the foot, and an apron
+			// continues past the foot, sinking
+			// gradually to the bench level: the
+			// terrain grid (4 m cells) sags below the
+			// foot line where it interpolates the
+			// lowered under-road heights, and the
+			// apron bridges that sag so the bank
+			// never floats above the grass.
 			part = stripSloped(samples, func(s *sample) [][2]float64 {
 				e := s.shoulder - s.half
 				return [][2]float64{
 					{side * s.half, 0},
-					{side * (s.half + 0.22*e), bank * 0.8},
-					{side * (s.half + 0.40*e), bank},
-					{side * (s.half + 0.62*e), bank * 0.62},
-					{side * (s.half + 0.85*e), bank * 0.25},
-					{side * s.shoulder, -0.02},
+					{side * (s.half + 0.10*e), bank * 0.75},
+					{side * (s.half + 0.20*e), bank},
+					{side * (s.half + 0.45*e), bank * 0.62},
+					{side * (s.half + 0.75*e), bank * 0.25},
+					{side * s.shoulder, -bankFootDrop},
+					{side * (s.shoulder + 0.9), -0.08},
+					{side * (s.shoulder + 1.8), -0.16},
+					{side * (s.shoulder + 2.7), -0.26},
 				}
 			}, 5, nil)
 		} else {
@@ -721,7 +755,7 @@ type terrain struct {
 	heights    []float64
 }
 
-func buildTerrain(samples []sample, si *sampleIndex, uphillG vec3, flat bool) *terrain {
+func buildTerrain(samples []sample, si *sampleIndex, uphillG vec3, flat bool, bank float64) *terrain {
 	minX, minZ := math.Inf(1), math.Inf(1)
 	maxX, maxZ := math.Inf(-1), math.Inf(-1)
 	for _, s := range samples {
@@ -751,6 +785,21 @@ func buildTerrain(samples []sample, si *sampleIndex, uphillG vec3, flat bool) *t
 		minEdge := math.Min(s.edgeL, s.edgeR)
 		absSide := math.Abs(side)
 		if flat || absSide <= s.bench {
+			if bank > 0 && absSide > s.shoulder {
+				// Beside the road, meet the bank's
+				// foot on this side, tucked just
+				// under it, so the bank grows out
+				// of the ground instead of floating
+				// above a lowered bench plane. (On a
+				// banked corner the two feet differ
+				// by metres; the lower edge would
+				// leave the uphill bank hovering.)
+				base := s.edgeR
+				if side < 0 {
+					base = s.edgeL
+				}
+				return base - 0.03, dist
+			}
 			return minEdge - 0.25, dist
 		}
 		base := s.edgeR
@@ -1579,7 +1628,7 @@ func Generate(spec Spec, opts Options) error {
 		}
 	}
 	si := newSampleIndex(samples)
-	terr := buildTerrain(samples, si, vec3{spec.Uphill.X, 0, spec.Uphill.Z}, spec.Flat)
+	terr := buildTerrain(samples, si, vec3{spec.Uphill.X, 0, spec.Uphill.Z}, spec.Flat, spec.ShoulderBank)
 	railL, railR := railPresence(samples, terr)
 	// The start pocket is fenced on both sides for its
 	// first samples regardless of the drop test, and a
