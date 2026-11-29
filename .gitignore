@@ -11,3 +11,4 @@ trace.pprof
 *.log
 *.txt
 *.ps1
+*.png
