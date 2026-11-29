@@ -52,6 +52,7 @@ type VehicleParams struct {
 	Gearbox     GearboxParams `json:"gearbox"`
 	ABSStrength float64       `json:"absStrength"`
 	Sound       SoundParams   `json:"sound"`
+	Skid        SkidParams    `json:"skid"`
 }
 
 // SoundParams controls the procedural sounds. Enabled turns the
@@ -64,6 +65,21 @@ type SoundParams struct {
 	Volume      float64 `json:"volume"`
 	SlipEnabled bool    `json:"slipEnabled"`
 	SlipVolume  float64 `json:"slipVolume"`
+}
+
+// Skid mark rendering modes (SkidParams.Mode).
+const (
+	SkidModeFlat = "flat" // plain dark quads, as originally built
+	SkidModeBump = "bump" // normal-mapped quads that shade like grooves
+)
+
+// SkidParams selects how tire skid marks are rendered. Mode is
+// "flat" (plain dark quads) or "bump" (the same quads with a
+// groove normal map, so the marks shade as if the tire dug in).
+// Changing it applies live: the mark pool is rebuilt from the
+// other template and marks laid so far are cleared.
+type SkidParams struct {
+	Mode string `json:"mode"`
 }
 
 // ChassisParams describes the car body. CollisionBoxCenter and
@@ -146,15 +162,15 @@ type AxisParams struct {
 	// force into the self-aligning torque the steering
 	// wheel's force feedback reproduces. Only the steered
 	// axle's value is used.
-	CasterAngle           float64    `json:"casterAngle"`
-	MaxSteeringAngle      float64    `json:"maxSteeringAngle"`
-	MaxAcceleration       float64    `json:"maxAcceleration"`
-	MaxBraking            float64    `json:"maxBraking"`
-	ReverseRatio          float64    `json:"reverseRatio"`
-	LeftWheelNode         string     `json:"leftWheelNode"`
-	RightWheelNode        string     `json:"rightWheelNode"`
-	LeftHubNode           string     `json:"leftHubNode"`
-	RightHubNode          string     `json:"rightHubNode"`
+	CasterAngle      float64 `json:"casterAngle"`
+	MaxSteeringAngle float64 `json:"maxSteeringAngle"`
+	MaxAcceleration  float64 `json:"maxAcceleration"`
+	MaxBraking       float64 `json:"maxBraking"`
+	ReverseRatio     float64 `json:"reverseRatio"`
+	LeftWheelNode    string  `json:"leftWheelNode"`
+	RightWheelNode   string  `json:"rightWheelNode"`
+	LeftHubNode      string  `json:"leftHubNode"`
+	RightHubNode     string  `json:"rightHubNode"`
 }
 
 // EngineParams describes the engine (see Drivetrain). TorqueCurve
@@ -375,6 +391,9 @@ func DefaultVehicleParams() VehicleParams {
 			SlipEnabled: true,
 			SlipVolume:  0.5,
 		},
+		Skid: SkidParams{
+			Mode: SkidModeBump,
+		},
 	}
 }
 
@@ -474,6 +493,9 @@ func (p VehicleParams) Validate() error {
 	}
 	if p.Sound.SlipVolume < 0 || p.Sound.SlipVolume > 1 {
 		return fmt.Errorf("sound.slipVolume must be between 0 and 1, got %v", p.Sound.SlipVolume)
+	}
+	if p.Skid.Mode != SkidModeFlat && p.Skid.Mode != SkidModeBump {
+		return fmt.Errorf("skid.mode must be %q or %q, got %q", SkidModeFlat, SkidModeBump, p.Skid.Mode)
 	}
 	if p.Engine.IdleRPM < 0 {
 		return fmt.Errorf("engine.idleRPM must not be negative, got %v", p.Engine.IdleRPM)

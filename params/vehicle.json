@@ -160,5 +160,8 @@
     "radius": 0.25,
     "restitution": 0,
     "roadLoadStiffness": 500
+  },
+  "skid": {
+    "mode": "bump"
   }
 }

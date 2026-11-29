@@ -204,6 +204,12 @@ func (c *playScreenComponent) bindPlayScene() {
 	c.vehicleStartRotation = scene.StartRotation
 	scene.Session = c
 
+	// A skid mode edit made outside the play view (the params
+	// hot-reload only runs while playing) takes effect on entry.
+	if params, err := car.LoadVehicleParams(scene.VehicleParamsPath); err == nil {
+		c.applySkidMode(params.Skid.Mode)
+	}
+
 	// TEMP DEBUG: reopen the suspension log for this entry.
 	suspensionLog, suspensionLogPath := openSuspensionLog()
 	c.suspensionLog = suspensionLog
@@ -609,8 +615,8 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	physicsScene.GlobalAccelerators().Create(physics.NewGravitySolver())
 
 	// Vehicle (rally-mka model) on the start line of the
-	// touge course (see cmd/coursegen: the spawn it reports
-	// for the generated course), facing +X. The start pad
+	// generated course (see cmd/coursegen: the spawn it
+	// reports for the generated course), facing +X. The start pad
 	// is flat (road surface y~0 at x=12) and the chassis
 	// rests at ~0.51, so spawn a little above rest height
 	// and let the car settle onto its suspension.
@@ -672,13 +678,21 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 	cameraController.ApplyVehicleParams(vehicleParams)
 	cameraController.ApplyParams(cameraParams)
 
-	// Skid marks: a pool of flat dark quads, laid where the wheels
+	// Skid marks: a pool of dark quads, laid where the wheels
 	// slip. Created with the scene so the mark nodes survive
-	// Home -> Play re-entries.
-	var skidMarkSystem *car.SkidMarkSystem
-	if sceneData.SkidMark != nil {
-		skidMarkSystem = car.NewSkidMarkSystem(scene, sceneData.SkidMark, vehicle)
+	// Home -> Play re-entries. The template follows the skid
+	// rendering mode from the vehicle params: flat quads, or
+	// normal-mapped quads that shade like grooves.
+	skidMode := vehicleParams.Skid.Mode
+	skidTemplate := sceneData.SkidMark
+	if skidMode == car.SkidModeBump && sceneData.SkidMarkBump != nil {
+		skidTemplate = sceneData.SkidMarkBump
 	}
+	var skidMarkSystem *car.SkidMarkSystem
+	if skidTemplate != nil {
+		skidMarkSystem = car.NewSkidMarkSystem(scene, skidTemplate, vehicle)
+	}
+	slog.Info("skid marks", "mode", skidMode)
 
 	// Tire smoke: a pool of translucent puffs, emitted where the
 	// wheels slip. Created with the scene, like the skid marks,
@@ -696,6 +710,9 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 		Car:               vehicle,
 		CameraController:  cameraController,
 		SkidMarkSystem:    skidMarkSystem,
+		SkidMarkFlat:      sceneData.SkidMark,
+		SkidMarkBump:      sceneData.SkidMarkBump,
+		SkidMode:          skidMode,
 		SmokeSystem:       smokeSystem,
 		StartPosition:     vehiclePosition,
 		StartRotation:     vehicleRotation,
@@ -926,6 +943,33 @@ func openSuspensionLog() (*os.File, string) {
 	return file, path
 }
 
+// applySkidMode switches the skid mark rendering between the
+// flat and bump templates when the vehicle params ask for the
+// other mode: the current pool is cleared and hidden, and a new
+// pool is built from the other template. Marks laid so far are
+// lost on a switch. Called on params reload and on scene entry.
+func (c *playScreenComponent) applySkidMode(mode string) {
+	ps := c.playScene
+	if ps == nil || mode == ps.SkidMode {
+		return
+	}
+	template := ps.SkidMarkFlat
+	if mode == car.SkidModeBump {
+		template = ps.SkidMarkBump
+	}
+	if template == nil {
+		slog.Warn("skid mode template missing, keeping current marks", "mode", mode)
+		return
+	}
+	if c.skidMarkSystem != nil {
+		c.skidMarkSystem.Reset()
+	}
+	c.skidMarkSystem = car.NewSkidMarkSystem(ps.Scene, template, c.car)
+	ps.SkidMarkSystem = c.skidMarkSystem
+	ps.SkidMode = mode
+	slog.Info("skid marks switched", "mode", mode)
+}
+
 // maybeReloadParams checks the three params files every half second
 // and applies each one live when it changed. It runs on the
 // fixed-update thread, so the apply cannot race the physics step.
@@ -953,6 +997,7 @@ func (c *playScreenComponent) maybeReloadParams(elapsedSeconds float64) {
 			c.slipSound.ApplyParams(params.Sound)
 			c.slipSound.Start()
 		}
+		c.applySkidMode(params.Skid.Mode)
 		slog.Info("vehicle params reloaded", "path", path,
 			"maxAcceleration", params.Axes[0].MaxAcceleration,
 			"springFrequency", params.Axes[0].SpringFrequency,

@@ -72,6 +72,10 @@ var _ = dsl.Save("skidmark.dat",
 	dsl.OpenGLTFModel("resources/raw/models/skidmark.glb"),
 )
 
+var _ = dsl.Save("skidmark-bump.dat",
+	dsl.OpenGLTFModel("resources/raw/models/skidmark-bump.glb"),
+)
+
 var _ = dsl.Save("smoke.dat",
 	dsl.OpenGLTFModel("resources/raw/models/smoke.glb"),
 )

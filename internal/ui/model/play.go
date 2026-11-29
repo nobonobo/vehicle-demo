@@ -61,8 +61,15 @@ type PlayScene struct {
 	CameraController *car.CameraController
 	SkidMarkSystem   *car.SkidMarkSystem
 	SmokeSystem      *car.SmokeSystem
-	StartPosition    dprec.Vec3
-	StartRotation    dprec.Quat
+
+	// Skid mark templates for both rendering modes and the mode
+	// the current SkidMarkSystem was built with, so a params
+	// change can rebuild the pool from the other template.
+	SkidMarkFlat  *game.ModelTemplate
+	SkidMarkBump  *game.ModelTemplate
+	SkidMode      string
+	StartPosition dprec.Vec3
+	StartRotation dprec.Quat
 
 	// Paths of the hot-reloaded params files, for re-initialising
 	// the per-entry file states without a spurious reload.
