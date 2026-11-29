@@ -51,12 +51,6 @@ func (p *Provider) reconcileWheel() {
 			continue
 		}
 		wd := diysteering.New(d)
-		// While the keyboard, the mouse or the gamepad
-		// carries significant values, the wheel is not
-		// the device in use: veto its Active so the
-		// force feedback stays off (see
-		// Provider.otherSourcesSignificant).
-		wd.SetSuppressActive(p.otherSourcesSignificant)
 		name, err := p.attachDevice(wd)
 		if err != nil {
 			slog.Warn("input: steering wheel attach failed", "error", err)

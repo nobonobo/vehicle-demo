@@ -10,7 +10,6 @@ import (
 
 	"github.com/nobonobo/inputkit"
 	"github.com/nobonobo/inputkit/keyboard"
-	"github.com/nobonobo/inputkit/mouse"
 	"github.com/nobonobo/inputkit/rawinput"
 )
 
@@ -21,18 +20,6 @@ import (
 func attachEngineKeyboard(e *inputkit.Engine) *keyboard.Tracker {
 	t := keyboard.NewTracker()
 	e.AttachKeyboardTracker(t)
-	return t
-}
-
-// attachEngineMouse creates the engine's mouse tracker
-// without a source, the same way as the keyboard: the
-// raw-input port feeds it once installed. No value is
-// bound to the mouse; the tracker exists so the provider
-// can tell whether the mouse is in use (see
-// otherSourcesSignificant).
-func attachEngineMouse(e *inputkit.Engine) *mouse.Tracker {
-	t := mouse.NewTracker()
-	e.AttachMouseTracker(t)
 	return t
 }
 
@@ -90,13 +77,8 @@ func (p *Provider) serviceRawInput() {
 	if p.ui != nil && p.ui.kb != nil {
 		kbs = append(kbs, p.ui.kb)
 	}
-	var mss []*mouse.Tracker
-	if p.ms != nil {
-		mss = append(mss, p.ms)
-	}
 	port, err := rawinput.Register(hwnd, rawinput.Config{
 		Keyboards: kbs,
-		Mice:      mss,
 		OnDeviceChange: func(bool, string) {
 			p.deviceChanged.Store(true)
 		},

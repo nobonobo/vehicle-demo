@@ -50,7 +50,6 @@ import (
 	"github.com/nobonobo/inputkit/devices"
 	"github.com/nobonobo/inputkit/gamepad"
 	"github.com/nobonobo/inputkit/keyboard"
-	"github.com/nobonobo/inputkit/mouse"
 )
 
 // Value names in the engine definition.
@@ -96,12 +95,6 @@ type Provider struct {
 	// The driving engine's keyboard tracker, kept so the
 	// input log can attribute keyboard-sourced values.
 	kb *keyboard.Tracker
-
-	// The driving engine's mouse tracker. No value is
-	// bound to the mouse; the tracker exists so the
-	// provider can tell whether the mouse is in use
-	// (see otherSourcesSignificant).
-	ms *mouse.Tracker
 
 	speeds         Speeds
 	gamepadEnabled bool
@@ -226,7 +219,6 @@ func New() *Provider {
 	}
 	p.engine = inputkit.New(inputkit.Definition{Values: defs})
 	p.kb = attachEngineKeyboard(p.engine)
-	p.ms = attachEngineMouse(p.engine)
 	p.ui = newUIControls(p)
 	p.registerWheel()
 	p.registerStick()
@@ -528,28 +520,6 @@ func (p *Provider) StopSlipRumble() {
 	p.sendRumble()
 }
 
-// otherSourcesSignificant reports whether another input
-// source is in use, as the veto the steering wheel's
-// Active is registered with (see reconcileWheel): while
-// any of the keyboard, the mouse or the gamepad reads
-// Active — operated within the last few seconds, with a
-// control still held counting as operating — the wheel
-// does not count as the device in use, so its force
-// feedback stays off. Once none of them has been
-// operated for a while, the veto lifts.
-func (p *Provider) otherSourcesSignificant() bool {
-	if p.kb != nil && p.kb.Active() {
-		return true
-	}
-	if p.ms != nil && p.ms.Active() {
-		return true
-	}
-	if p.pad != nil && p.pad.Active() {
-		return true
-	}
-	return false
-}
-
 // ffbDeadband is how far the wheel's force level may lag
 // the target before an update is sent; a zero target is
 // always sent, so the force never lingers.
@@ -572,13 +542,12 @@ const ffbSign = -1
 // motor). Call it once per fixed step while playing.
 //
 // The wheel is driven only while the wheel itself is
-// the active device. Its Active is its own report
-// stream, vetoed while another source carries
-// significant values (see otherSourcesSignificant and
-// the wheel's SetSuppressActive registration): a wheel
-// nobody is operating gets no force, and neither does
-// one whose user is busy on the keyboard, the mouse or
-// the gamepad. The force stops at once when the wheel
+// the active device: its own Active, which follows its
+// own operation values — the wheel counts as in use
+// while its reported values are changing, and stops
+// counting 10 seconds after they settle, however long
+// it stays connected. A wheel nobody is turning gets
+// no force. The force stops at once when the wheel
 // goes inactive or is detached, the strength is 0 or
 // the window is defocused; StopWheelForce covers the
 // stops the caller owns (the pause menu, the scene

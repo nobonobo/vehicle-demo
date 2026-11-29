@@ -99,6 +99,11 @@ type CarSystem struct {
 	// (degrees, chassis frame) and lateral tire forces.
 	steerDeg [2]float64
 	tireForce [2]float64
+	// TEMP DEBUG (reverse diagnosis): the clutch input
+	// and the per-wheel drive torque of the last
+	// updateCar step, for the play screen's spin log.
+	debugClutch     float64
+	debugDriveTorque float64
 	recover   bool
 	lightsOn  bool
 
@@ -173,6 +178,13 @@ func (s *CarSystem) SlipSoundLevel() float64 {
 func (s *CarSystem) DebugSlip() (steering, yaw, slipFront, slipRear, steerL, steerR, forceL, forceR float64) {
 	return s.steeringAmount, s.yawRate, s.slipAxle[0], s.slipAxle[1],
 		s.steerDeg[0], s.steerDeg[1], s.tireForce[0], s.tireForce[1]
+}
+
+// DebugDrive returns the throttle, the clutch input and
+// the per-wheel drive torque of the last step
+// (TEMP DEBUG, for the play screen's spin log).
+func (s *CarSystem) DebugDrive() (throttle, clutch, driveTorque float64) {
+	return s.acceleration, s.debugClutch, s.debugDriveTorque
 }
 
 // SteeringTorque returns the front tires' self-aligning
@@ -303,7 +315,8 @@ func (s *CarSystem) updateInput(elapsedSeconds float64) {
 	//
 	gearLocked := false
 	if s.input != nil {
-		s.drivetrain.SetClutch(dprec.Clamp(s.input.Clutch(), 0.0, 1.0))
+		s.debugClutch = dprec.Clamp(s.input.Clutch(), 0.0, 1.0) // TEMP DEBUG
+		s.drivetrain.SetClutch(s.debugClutch)
 		s.handbrake = dprec.Clamp(s.input.Handbrake(), 0.0, 1.0)
 		if gear, held := s.input.GearHeld(); held {
 			gearLocked = true
@@ -417,6 +430,7 @@ func (s *CarSystem) updateCar(elapsedSeconds float64) {
 		drivenWheels += 2
 	}
 	driveTorque := s.drivetrain.DriveTorque(elapsedSeconds, s.acceleration, spinSum/float64(drivenWheels), drivenWheels)
+	s.debugDriveTorque = driveTorque // TEMP DEBUG
 	// The torque works against the wheels' inertia plus the
 	// engine's rotational inertia reflected through the gear
 	// ratio, so it spins the wheels up slower in low gears.

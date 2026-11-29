@@ -608,9 +608,13 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 
 	physicsScene.GlobalAccelerators().Create(physics.NewGravitySolver())
 
-	// Vehicle (rally-mka model) on the start line of the south straight,
-	// facing +X.
-	vehiclePosition := dprec.NewVec3(0.0, 0.5, 34.0)
+	// Vehicle (rally-mka model) on the start line of the
+	// touge course (see cmd/coursegen: the spawn it reports
+	// for the generated course), facing +X. The start pad
+	// is flat (road surface y~0 at x=12) and the chassis
+	// rests at ~0.51, so spawn a little above rest height
+	// and let the car settle onto its suspension.
+	vehiclePosition := dprec.NewVec3(12.0, 0.65, 0.0)
 	vehicleRotation := dprec.RotationQuat(dprec.Degrees(90), dprec.BasisYVec3())
 	vehicleModel := scene.InstantiateModel(game.ModelInfo{
 		Template:  sceneData.Vehicle,
@@ -766,11 +770,13 @@ func (c *playScreenComponent) maybeLogSpin(elapsedSeconds float64) {
 	radius := c.car.WheelRadius()
 	gearLabel := "-"
 	engineRPM := 0.0
+	var dbgThr, dbgClu, dbgTrq float64
 	if c.carSystem != nil {
 		gearLabel = c.carSystem.GearLabel()
 		engineRPM = c.carSystem.EngineRPM()
+		dbgThr, dbgClu, dbgTrq = c.carSystem.DebugDrive()
 	}
-	fmt.Fprintf(c.spinLog, "t=%.2f speed=%.2f gear=%s rpm=%.0f", c.spinLogTime, speed, gearLabel, engineRPM)
+	fmt.Fprintf(c.spinLog, "t=%.2f speed=%.2f gear=%s rpm=%.0f thr=%.2f clu=%.2f trq=%.0f", c.spinLogTime, speed, gearLabel, engineRPM, dbgThr, dbgClu, dbgTrq)
 	i := 0
 	for _, axis := range c.car.Axes() {
 		for _, wheel := range []*car.Wheel{axis.LeftWheel(), axis.RightWheel()} {
