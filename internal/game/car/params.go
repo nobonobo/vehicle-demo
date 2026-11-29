@@ -162,7 +162,17 @@ type AxisParams struct {
 	// force into the self-aligning torque the steering
 	// wheel's force feedback reproduces. Only the steered
 	// axle's value is used.
-	CasterAngle      float64 `json:"casterAngle"`
+	CasterAngle float64 `json:"casterAngle"`
+	// DiveTorqueGain scales the steered axle's
+	// self-aligning torque with its suspension load: the
+	// torque is multiplied by 1 + gain x (loadFactor - 1),
+	// where the load factor is 1.0 at rest, up to 1.5 at
+	// full compression and 0 at full droop. Braking dive
+	// and cornering load make the steering heavier, and
+	// the wheel goes light as the front unloads. Zero
+	// disables the effect. Only the steered axle's value
+	// is used.
+	DiveTorqueGain   float64 `json:"diveTorqueGain"`
 	MaxSteeringAngle float64 `json:"maxSteeringAngle"`
 	MaxAcceleration  float64 `json:"maxAcceleration"`
 	MaxBraking       float64 `json:"maxBraking"`
@@ -334,6 +344,7 @@ func DefaultVehicleParams() VehicleParams {
 				AntiRollBarStiffness:  0.0,
 				CorneringStiffness:    5000.0,
 				CasterAngle:           6.0,
+				DiveTorqueGain:        0.6,
 				MaxSteeringAngle:      45.0,
 				MaxAcceleration:       145 * 1.4,
 				MaxBraking:            250 * 1.5,
@@ -564,6 +575,9 @@ func (p VehicleParams) Validate() error {
 		}
 		if axis.CasterAngle < 0 || axis.CasterAngle > 20 {
 			return fmt.Errorf("axes[%d].casterAngle must be in [0, 20], got %v", i, axis.CasterAngle)
+		}
+		if axis.DiveTorqueGain < 0 || axis.DiveTorqueGain > 2 {
+			return fmt.Errorf("axes[%d].diveTorqueGain must be in [0, 2], got %v", i, axis.DiveTorqueGain)
 		}
 		if axis.MaxAcceleration < 0 {
 			return fmt.Errorf("axes[%d].maxAcceleration must not be negative, got %v", i, axis.MaxAcceleration)

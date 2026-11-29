@@ -35,3 +35,40 @@ func TestAlignTorque(t *testing.T) {
 		t.Fatalf("no caster: got %v, want %v", got, want)
 	}
 }
+
+func TestCompressionLoad(t *testing.T) {
+	cases := []struct {
+		comp, want float64
+	}{
+		{0, 0},                       // full droop
+		{restCompressionFraction, 1}, // rest
+		{restCompressionFraction / 2, 0.5},
+		{1, 1.5}, // full compression, capped
+		{0.9, 1.5},
+	}
+	for _, c := range cases {
+		if got := compressionLoad(c.comp); math.Abs(got-c.want) > 1e-9 {
+			t.Fatalf("compressionLoad(%v): got %v, want %v", c.comp, got, c.want)
+		}
+	}
+}
+
+func TestDiveTorqueFactor(t *testing.T) {
+	cases := []struct {
+		gain, load, want float64
+	}{
+		{0, 1.5, 1},     // disabled at any load
+		{0.6, 1.0, 1},   // rest load: no change
+		{0.6, 1.5, 1.3}, // full compression: +30%
+		{0.6, 0.0, 0.4}, // full droop: -60%
+		{2, 1.5, 2.0},   // clamped high
+		{2, 0.0, 0.3},   // clamped low, never negative
+		{0.6, 1.25, 1.15},
+	}
+	for _, c := range cases {
+		if got := diveTorqueFactor(c.gain, c.load); math.Abs(got-c.want) > 1e-9 {
+			t.Fatalf("diveTorqueFactor(%v, %v): got %v, want %v",
+				c.gain, c.load, got, c.want)
+		}
+	}
+}

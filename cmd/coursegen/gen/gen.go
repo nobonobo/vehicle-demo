@@ -88,6 +88,16 @@ type Spec struct {
 	WidenHalf  float64
 	WidenStart float64
 	WidenFull  float64
+	// HalfWidth2, when > 0, shifts the base half width
+	// from HalfWidth to HalfWidth2 along the course:
+	// the shift ramps over the arc-length interval
+	// WidthShiftStart..WidthShiftFull (smoothstep).
+	// A course can change character mid-way (a wide
+	// fast climb into a narrow technical descent).
+	// The end widening still applies on top.
+	HalfWidth2      float64
+	WidthShiftStart float64
+	WidthShiftFull  float64
 	// RunOff is the length of the fenced deceleration
 	// area past the finish line; the finish line sits
 	// where the run-off begins. 0 means no run-off:
@@ -134,6 +144,23 @@ type Spec struct {
 	// outer edge. Gravel stages use it; 0 keeps the
 	// original profile.
 	ShoulderBank float64
+	// SkirtDepth, when > 0, drops a steep skirt from
+	// the shoulder profile's outer edge down by this
+	// many metres (flaring 0.3 m outward). The road
+	// ribbon has no underside and its collision is
+	// one-sided, so wherever the ribbon floats above
+	// the terrain a car approaching from the side can
+	// nose under the edge and clip into it; the skirt
+	// is a collidable wall that closes that gap. It is
+	// buried (invisible) wherever the terrain already
+	// meets the road.
+	SkirtDepth float64
+	// TerrainCell overrides the terrain grid cell size
+	// in metres (0 keeps 4 m). A finer grid follows
+	// the road's elevation more tightly: on a flat
+	// venue it turns a jump's raised ribbon into an
+	// earth mound instead of a floating slab.
+	TerrainCell float64
 	// WidthWaveAmp / WidthWaveCycles, when the amp
 	// is > 0, vary the road half width sinusoidally
 	// along the course: half = HalfWidth + amp *
@@ -382,7 +409,12 @@ func buildCenterline(spec Spec) []sample {
 		if spec.WidenHalf > 0 {
 			w = smoothstep(totalLen-spec.WidenStart, totalLen-spec.WidenFull, s.arcLen)
 		}
-		s.half = spec.HalfWidth + (spec.WidenHalf-spec.HalfWidth)*w
+		base := spec.HalfWidth
+		if spec.HalfWidth2 > 0 {
+			sw := smoothstep(spec.WidthShiftStart, spec.WidthShiftFull, s.arcLen)
+			base = spec.HalfWidth + (spec.HalfWidth2-spec.HalfWidth)*sw
+		}
+		s.half = base + (spec.WidenHalf-base)*w
 		if spec.WidthWaveAmp > 0 || spec.WidthCornerScale > 0 {
 			st := straightness(samples, i, spec.Loop)
 			if spec.WidthWaveAmp > 0 {
@@ -619,7 +651,7 @@ func buildRoad(samples []sample) *meshBuilder {
 // to meet the ground almost level at the outer edge, and
 // the vertices carry slope normals (stripSloped) so the
 // bank shades like a mound.
-func buildShoulder(samples []sample, bank float64) *meshBuilder {
+func buildShoulder(samples []sample, bank, skirt float64) *meshBuilder {
 	m := &meshBuilder{}
 	for _, side := range []float64{-1, 1} {
 		var part *meshBuilder
@@ -638,7 +670,7 @@ func buildShoulder(samples []sample, bank float64) *meshBuilder {
 			// never floats above the grass.
 			part = stripSloped(samples, func(s *sample) [][2]float64 {
 				e := s.shoulder - s.half
-				return [][2]float64{
+				sec := [][2]float64{
 					{side * s.half, 0},
 					{side * (s.half + 0.10*e), bank * 0.75},
 					{side * (s.half + 0.20*e), bank},
@@ -649,10 +681,18 @@ func buildShoulder(samples []sample, bank float64) *meshBuilder {
 					{side * (s.shoulder + 1.8), -0.16},
 					{side * (s.shoulder + 2.7), -0.26},
 				}
+				if skirt > 0 {
+					sec = append(sec, [2]float64{side * (s.shoulder + 3.0), -0.26 - skirt})
+				}
+				return sec
 			}, 5, nil)
 		} else {
 			part = strip(samples, func(s *sample) [][2]float64 {
-				return [][2]float64{{side * s.half, 0}, {side * s.shoulder, -shoulderDip}}
+				sec := [][2]float64{{side * s.half, 0}, {side * s.shoulder, -shoulderDip}}
+				if skirt > 0 {
+					sec = append(sec, [2]float64{side * (s.shoulder + 0.3), -shoulderDip - skirt})
+				}
+				return sec
 			}, 5, nil)
 		}
 		// Rebase indices and merge.
@@ -755,7 +795,7 @@ type terrain struct {
 	heights    []float64
 }
 
-func buildTerrain(samples []sample, si *sampleIndex, uphillG vec3, flat bool, bank float64) *terrain {
+func buildTerrain(samples []sample, si *sampleIndex, uphillG vec3, flat bool, bank, cellSize float64) *terrain {
 	minX, minZ := math.Inf(1), math.Inf(1)
 	maxX, maxZ := math.Inf(-1), math.Inf(-1)
 	for _, s := range samples {
@@ -765,7 +805,10 @@ func buildTerrain(samples []sample, si *sampleIndex, uphillG vec3, flat bool, ba
 		maxZ = math.Max(maxZ, s.pos.z)
 	}
 	const margin = 110.0
-	const cell = 4.0
+	cell := 4.0
+	if cellSize > 0 {
+		cell = cellSize
+	}
 	minX -= margin
 	minZ -= margin
 	maxX += margin
@@ -1308,6 +1351,23 @@ func flatMat(name string, r, g, b, metallic, roughness float64) json.RawMessage 
 	return out
 }
 
+// texMatTint is texMat with a base colour factor
+// multiplying the texture (below 1 darkens it).
+func texMatTint(name string, texIdx int, tint float64) json.RawMessage {
+	m := map[string]any{
+		"name":        name,
+		"doubleSided": true,
+		"pbrMetallicRoughness": map[string]any{
+			"baseColorFactor":  []float64{tint, tint, tint, 1},
+			"baseColorTexture": map[string]any{"index": texIdx},
+			"metallicFactor":   0.0,
+			"roughnessFactor":  0.9,
+		},
+	}
+	out, _ := json.Marshal(m)
+	return out
+}
+
 func texMat(name string, texIdx int) json.RawMessage {
 	m := map[string]any{
 		"name":        name,
@@ -1438,7 +1498,7 @@ func writeGLB(path string, parts *glbParts, nodes []gltfNode, meshes []*meshBuil
 		texMat("Infield", 1),
 		parts.startLineMat,
 		trackMat,
-		texMat("Shoulder", 2),
+		texMatTint("Shoulder", 2, 0.8),
 		flatMat("Guardrail", 0.62, 0.64, 0.66, 0.35, 0.5),
 		flatMat("RoadLine", 0.92, 0.92, 0.90, 0.0, 0.85),
 		flatMat("TreeTrunk", 0.30, 0.21, 0.13, 0.0, 0.95),
@@ -1628,7 +1688,7 @@ func Generate(spec Spec, opts Options) error {
 		}
 	}
 	si := newSampleIndex(samples)
-	terr := buildTerrain(samples, si, vec3{spec.Uphill.X, 0, spec.Uphill.Z}, spec.Flat, spec.ShoulderBank)
+	terr := buildTerrain(samples, si, vec3{spec.Uphill.X, 0, spec.Uphill.Z}, spec.Flat, spec.ShoulderBank, spec.TerrainCell)
 	railL, railR := railPresence(samples, terr)
 	// The start pocket is fenced on both sides for its
 	// first samples regardless of the drop test, and a
@@ -1650,7 +1710,7 @@ func Generate(spec Spec, opts Options) error {
 	// preview marks rails and the road, trees are dense
 	// enough to skip.
 	road := buildRoad(samples)
-	shoulder := buildShoulder(samples, spec.ShoulderBank)
+	shoulder := buildShoulder(samples, spec.ShoulderBank, spec.SkirtDepth)
 	terrainMesh := terr.buildMesh()
 	guardL := buildGuardrail(samples, -1, railL)
 	guardR := buildGuardrail(samples, 1, railR)

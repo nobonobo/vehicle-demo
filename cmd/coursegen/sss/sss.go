@@ -96,6 +96,13 @@ func Spec() gen.Spec {
 		// 1.2 m tall, steep on the road side, running
 		// out smoothly into the ground outside.
 		ShoulderBank: 1.2,
+		// A 2 m skirt under the bank's outer edge
+		// closes the gap a car could nose into where
+		// the ribbon floats (above all at the jumps),
+		// and a finer terrain grid makes the ground
+		// follow the road into earth mounds there.
+		SkirtDepth:  2.0,
+		TerrainCell: 2.0,
 		// The width breathes slowly between 6 and
 		// 10 m, three full waves per lap, back to
 		// 8 m at the seam. On straights the wave is

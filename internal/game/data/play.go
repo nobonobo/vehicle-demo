@@ -6,7 +6,7 @@ import (
 )
 
 func LoadPlayData(engine *game.Engine, resourceSet *game.ResourceSet, stage Stage) async.Promise[*PlayData] {
-	var data PlayData
+	data := PlayData{Stage: stage}
 	return async.InjectionPromise(async.JoinOperations(
 		resourceSet.FetchResource("play-screen.dat", &data.Scene),
 		resourceSet.FetchResource("board.dat", &data.Board),
@@ -19,6 +19,11 @@ func LoadPlayData(engine *game.Engine, resourceSet *game.ResourceSet, stage Stag
 }
 
 type PlayData struct {
+	// Stage is the stage this data was loaded for. The play
+	// scene is cached across entries, so the play screen
+	// compares it with the cached scene's stage to notice a
+	// stage switch.
+	Stage        Stage
 	Scene        *game.ModelTemplate
 	Board        *game.ModelTemplate
 	Course       *game.ModelTemplate

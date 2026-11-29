@@ -28,7 +28,6 @@ const (
 	skidMarkY      = 0.02 // metres above the track (avoids z-fighting)
 	skidMinSegment = 0.30 // metres of travel before a new segment (1.2x the original 0.25)
 	skidMaxSegment = 2.0  // longer jumps are teleports, not marks
-	skidWheelMaxY  = 0.6  // only mark while the wheel is near the ground
 	skidLatFull    = 6.0  // m/s of sideways speed for full lateral marks
 	skidThreshold  = 0.10 // slip below this leaves no mark
 )
@@ -111,9 +110,14 @@ func (s *SkidMarkSystem) Update(elapsedSeconds float64) {
 	latFactor := math.Min(latSpeed/skidLatFull, 1.0)
 
 	radius := car.WheelRadius()
+	// Ground contact per wheel (FL, FR, BL, BR, the same
+	// order as s.wheels). Contact is the airborne test: the
+	// wheel's world Y cannot be used, since a climbing
+	// course puts the whole car tens of metres up.
+	ground := car.WheelGroundStates()
 	for i, wheel := range s.wheels {
 		wheelPos := wheel.Body().Position()
-		if wheelPos.Y > skidWheelMaxY {
+		if !ground[i].Contact {
 			// Airborne: no ground to mark.
 			s.hasLast[i] = false
 			continue
@@ -126,7 +130,11 @@ func (s *SkidMarkSystem) Update(elapsedSeconds float64) {
 			s.hasLast[i] = false
 			continue
 		}
-		cur := dprec.NewVec3(wheelPos.X, skidMarkY, wheelPos.Z)
+		// The mark lies on the road under this wheel: the
+		// wheel centre minus its radius, plus the small
+		// anti-z-fight offset. An absolute height would
+		// bury the marks inside the mountain on a climb.
+		cur := dprec.NewVec3(wheelPos.X, wheelPos.Y-radius+skidMarkY, wheelPos.Z)
 		if !s.hasLast[i] {
 			s.lastPos[i] = cur
 			s.hasLast[i] = true
@@ -222,7 +230,7 @@ func markMatrix(prev, cur dprec.Vec3) dprec.Mat4 {
 	}
 	dirX := dx / length
 	dirZ := dz / length
-	mid := dprec.NewVec3((prev.X+cur.X)/2, skidMarkY, (prev.Z+cur.Z)/2)
+	mid := dprec.NewVec3((prev.X+cur.X)/2, (prev.Y+cur.Y)/2, (prev.Z+cur.Z)/2)
 	return dprec.TransformationMat4(
 		dprec.NewVec3(dirZ, 0, -dirX),
 		dprec.NewVec3(0, 1, 0),

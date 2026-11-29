@@ -75,6 +75,7 @@ type playScreenComponent struct {
 	// diagnosis, one line every 0.1 s in suspension-log.txt next
 	// to the executable.
 	suspensionLog      *os.File
+	fxLogAccum         float64 // TEMP DEBUG: skid/smoke pool counters
 	suspensionLogAccum float64
 	suspensionLogTime  float64
 
@@ -134,6 +135,13 @@ func (c *playScreenComponent) OnCreate() {
 
 	playScene := c.playModel.Scene()
 	cached := playScene != nil
+	if cached && c.playModel.Data() != nil && playScene.Stage != c.playModel.Data().Stage {
+		// The player picked a different stage: the cached
+		// scene still holds the old course, so drop it and
+		// build a fresh one from the new data below.
+		cached = false
+		playScene = nil
+	}
 	if !cached {
 		playScene = c.createScene()
 		c.playModel.SetScene(playScene)
@@ -281,6 +289,19 @@ func (c *playScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	}
 	if c.smokeSystem != nil {
 		c.smokeSystem.Update(elapsedSeconds)
+	}
+	// TEMP DEBUG: skid/smoke pool counters every 2 s, to tell
+	// emission stops from rendering stops.
+	c.fxLogAccum += elapsedSeconds
+	if c.fxLogAccum >= 2.0 {
+		c.fxLogAccum = 0
+		if c.skidMarkSystem != nil && c.smokeSystem != nil {
+			slog.Info("fx counters",
+				"skidPlaced", c.skidMarkSystem.PlacedTotal(),
+				"skidActive", c.skidMarkSystem.ActiveCount(),
+				"smokeSpawned", c.smokeSystem.SpawnedTotal(),
+				"smokeActive", c.smokeSystem.ActiveCount())
+		}
 	}
 	c.maybeReloadParams(elapsedSeconds)
 	c.maybeLogSuspension(elapsedSeconds)
@@ -704,6 +725,7 @@ func (c *playScreenComponent) createScene() *model.PlayScene {
 
 	playScene := &model.PlayScene{
 		Scene:             scene,
+		Stage:             sceneData.Stage,
 		CarSystem:         carSystem,
 		EngineSound:       engineSound,
 		SlipSound:         slipSound,
@@ -904,11 +926,13 @@ func (c *playScreenComponent) maybeLogInput(elapsedSeconds float64) {
 		ffbA, ffbTq, ffbSent, ffbErr = boolToInt(a), tq, sn, e
 	}
 	str, yaw, slF, slR, stL, stR, fcL, fcR := 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+	ffbD := 1.0
 	if c.carSystem != nil {
 		str, yaw, slF, slR, stL, stR, fcL, fcR = c.carSystem.DebugSlip()
+		ffbD = c.carSystem.SteeringDiveFactor()
 	}
-	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f rec=%d kbR=%d padY=%d ffbA=%d ffbTq=%.2f ffbSent=%.3f ffbErr=%q str=%.2f yaw=%.2f slF=%.2f slR=%.2f stL=%.1f stR=%.1f fcL=%.0f fcR=%.0f\n",
-		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed, rec, kbR, padY, ffbA, ffbTq, ffbSent, ffbErr, str, yaw, slF, slR, stL, stR, fcL, fcR)
+	fmt.Fprintf(c.inputLog, "t=%.1f idx=%d lt=%.3f rt=%.3f thr=%.3f brk=%.3f accel=%.3f decel=%.3f speed=%.1f rec=%d kbR=%d padY=%d ffbA=%d ffbTq=%.2f ffbD=%.2f ffbSent=%.3f ffbErr=%q str=%.2f yaw=%.2f slF=%.2f slR=%.2f stL=%.1f stR=%.1f fcL=%.0f fcR=%.0f\n",
+		c.inputLogTime, idx, lt, rt, thr, brk, accel, decel, speed, rec, kbR, padY, ffbA, ffbTq, ffbD, ffbSent, ffbErr, str, yaw, slF, slR, stL, stR, fcL, fcR)
 }
 
 // Input log next to the executable, falling back to the working

@@ -31,12 +31,11 @@ const (
 	// resources/raw/models/smoke.glb (currently 2.0), which drives
 	// the shader-side opacity fade over the same span.
 	smokeLifetime    = 2.0
-	smokeRate        = 16.0  // puffs per second per wheel at full slip
-	smokeStartScale  = 0.6   // metres (sphere diameter at birth)
-	smokeMaxScale    = 2.8   // metres (sphere diameter at full size)
-	smokeRiseSpeed   = 0.5   // m/s upward drift (slow, leisurely)
-	smokeSpawnHeight = 0.5   // metres above the ground
-	smokeWheelMaxY   = 0.6   // only emit while the wheel is near the ground
+	smokeRate        = 16.0   // puffs per second per wheel at full slip
+	smokeStartScale  = 0.6    // metres (sphere diameter at birth)
+	smokeMaxScale    = 2.8    // metres (sphere diameter at full size)
+	smokeRiseSpeed   = 0.5    // m/s upward drift (slow, leisurely)
+	smokeSpawnHeight = 0.2    // metres above the wheel centre at spawn
 	smokePowerDead   = 400.0  // W of frictional power below which nothing emits
 	smokePowerRamp   = 2600.0 // W of frictional power from the dead zone to full smoke
 )
@@ -146,9 +145,14 @@ func (s *SmokeSystem) ActiveCount() int {
 func (s *SmokeSystem) emit(elapsedSeconds float64) {
 	car := s.car
 	axes := car.Axes()
+	// Ground contact per wheel (FL, FR, BL, BR, the same
+	// order as s.wheels). Contact is the airborne test: the
+	// wheel's world Y cannot be used, since a climbing
+	// course puts the whole car tens of metres up.
+	ground := car.WheelGroundStates()
 	for i, wheel := range s.wheels {
 		wheelPos := wheel.Body().Position()
-		if wheelPos.Y > smokeWheelMaxY {
+		if !ground[i].Contact {
 			// Airborne: no ground to smoke against.
 			s.emitAccum[i] = 0
 			continue
@@ -238,7 +242,7 @@ func (s *SmokeSystem) spawn(wheelPos dprec.Vec3) {
 	// Deterministic sideways jitter so puffs don't stack exactly.
 	jx := 0.25 * math.Sin(float64(s.spawned)*2.3)
 	jz := 0.25 * math.Cos(float64(s.spawned)*1.7)
-	puff.pos = dprec.NewVec3(wheelPos.X+jx, smokeSpawnHeight, wheelPos.Z+jz)
+	puff.pos = dprec.NewVec3(wheelPos.X+jx, wheelPos.Y+smokeSpawnHeight, wheelPos.Z+jz)
 	puff.vel = dprec.NewVec3(jx*0.5, smokeRiseSpeed, jz*0.5)
 	puff.age = 0
 	puff.lifetime = smokeLifetime

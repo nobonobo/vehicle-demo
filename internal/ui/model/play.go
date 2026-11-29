@@ -52,6 +52,12 @@ type PlaySession interface {
 type PlayScene struct {
 	Scene *game.Scene
 
+	// Stage is the stage this scene was built for. The scene
+	// is cached across Home -> Play re-entries; when the
+	// player picks a different stage, the play screen drops
+	// the cache and builds a fresh scene instead.
+	Stage data.Stage
+
 	// Session objects, created with the scene and shared by every
 	// entry into the play view.
 	CarSystem        *car.CarSystem

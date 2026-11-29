@@ -366,9 +366,10 @@ func (d *CarDefinition) ApplyToModel(scene *game.Scene, info CarApplyInfo) *Car 
 	}
 
 	return &Car{
-		params:  d.params,
-		chassis: chassis,
-		axes:    axes,
+		params:     d.params,
+		chassis:    chassis,
+		axes:       axes,
+		diveFactor: 1.0,
 		// TEMP DEBUG: bodies currently touching the terrain, fed by
 		// the play screen's SubscribeSoloCollision handler.
 		contact: make(map[physics.BodyID]bool),
@@ -509,6 +510,11 @@ type Car struct {
 	chassis *Chassis
 	axes    []*Axis
 
+	// diveFactor is the suspension-load multiplier the
+	// last SteeringAlignTorque call applied (1.0 until
+	// the first call). Read via CarSystem for the log.
+	diveFactor float64
+
 	// TEMP DEBUG: bodies currently touching the terrain.
 	contact map[physics.BodyID]bool
 }
@@ -586,22 +592,76 @@ func ackermannSteer(delta dprec.Angle, wheelbase, lateral float64) dprec.Angle {
 	return dprec.Angle(math.Atan(wheelbase / (r - lateral)))
 }
 
+// diveTorqueFactor returns the multiplier a steered
+// axle's suspension load applies to its self-aligning
+// torque: 1 + gain x (load - 1), where load is the
+// axle's mean wheel load factor (1.0 at rest, 0 at full
+// droop, 1.5 at full compression). The result is
+// clamped to [0.3, 2.0] so an airborne or bottomed-out
+// axle lightens the wheel without ever inverting or
+// exploding the signal. A zero gain disables the
+// effect (factor 1 at any load).
+func diveTorqueFactor(gain, load float64) float64 {
+	if gain <= 0 {
+		return 1
+	}
+	return min(2.0, max(0.3, 1+gain*(load-1)))
+}
+
 // SteeringAlignTorque returns the steered axle's total
 // self-aligning torque, in N·m at the road wheels, from
 // the lateral forces the last physics step applied (see
 // TireSolver.Force). It is the signal the steering
 // wheel's force feedback reproduces. Zero at a standstill
 // (the tire model applies no force there).
+//
+// Each steered axle's torque is scaled by its
+// suspension load via diveTorqueFactor (see
+// AxisParams.DiveTorqueGain): dive under braking and
+// roll load in a corner press the front tires into the
+// road and the steering grows heavier, while a crest
+// that unloads the front makes it go light. A wheel at
+// full droop (compression ~0) is airborne: it has no
+// contact patch and contributes nothing, so with both
+// front wheels off the ground the steering goes
+// completely loose.
 func (c *Car) SteeringAlignTorque() float64 {
+	comps := c.WheelCompressions()
 	total := 0.0
+	recorded := false
 	for i, axisParams := range c.params.Axes {
 		if axisParams.MaxSteeringAngle <= 0 || i >= len(c.axes) {
 			continue
 		}
-		for _, solver := range c.axes[i].tireSolvers {
-			total += alignTorque(solver.Force(), solver.MaxForce(),
+		axle := 0.0
+		contactLoad, contactCount := 0.0, 0
+		for j, solver := range c.axes[i].tireSolvers {
+			comp := restCompressionFraction
+			if 2*i+j < len(comps) {
+				comp = comps[2*i+j]
+			}
+			if comp <= airborneCompression {
+				continue // airborne: no aligning torque
+			}
+			contactLoad += compressionLoad(comp)
+			contactCount++
+			axle += alignTorque(solver.Force(), solver.MaxForce(),
 				c.params.Wheels.Radius, axisParams.CasterAngle)
 		}
+		if contactCount == 0 {
+			if !recorded {
+				c.diveFactor = 0
+				recorded = true
+			}
+			continue
+		}
+		factor := diveTorqueFactor(axisParams.DiveTorqueGain,
+			contactLoad/float64(contactCount))
+		if !recorded {
+			c.diveFactor = factor
+			recorded = true
+		}
+		total += axle * factor
 	}
 	return total
 }
@@ -635,11 +695,23 @@ func staticAxleShares(defs []*AxisDefinition, com dprec.Vec3) []float64 {
 	return shares
 }
 
-// WheelGroundStates snapshots the ground state of all four
-// wheels in FL, FR, BL, BR order (axes in order, left wheel
-// first), matching the iteration order of the car system.
-func (c *Car) WheelGroundStates() [4]WheelGroundState {
-	var states [4]WheelGroundState
+// wheelTravel is one wheel's suspension geometry: disp is
+// the wheel's displacement along the chassis up axis,
+// ranging from posY-travel at full droop (the wheel
+// hanging at the end of its travel) up to posY at full
+// compression.
+type wheelTravel struct {
+	disp   float64
+	posY   float64
+	travel float64
+}
+
+// wheelTravels snapshots every wheel's suspension
+// displacement in FL, FR, BL, BR order (axes in order,
+// left wheel first), matching the iteration order of
+// the car system.
+func (c *Car) wheelTravels() [4]wheelTravel {
+	var out [4]wheelTravel
 	chassisBody := c.chassis.body
 	chassisPos := chassisBody.Position()
 	up := dprec.QuatVec3Rotation(chassisBody.Rotation(), dprec.BasisYVec3())
@@ -652,8 +724,28 @@ func (c *Car) WheelGroundStates() [4]WheelGroundState {
 		}
 		for _, wheel := range []*Wheel{axis.leftWheel, axis.rightWheel} {
 			rel := dprec.Vec3Diff(wheel.body.Position(), chassisPos)
-			disp := dprec.Vec3Dot(up, rel)
-			load := (maxDisp - disp) / (restTravelFraction * travel)
+			out[i] = wheelTravel{
+				disp:   dprec.Vec3Dot(up, rel),
+				posY:   maxDisp,
+				travel: travel,
+			}
+			i++
+		}
+	}
+	return out
+}
+
+// WheelGroundStates snapshots the ground state of all four
+// wheels in FL, FR, BL, BR order (axes in order, left wheel
+// first), matching the iteration order of the car system.
+func (c *Car) WheelGroundStates() [4]WheelGroundState {
+	var states [4]WheelGroundState
+	travels := c.wheelTravels()
+	i := 0
+	for _, axis := range c.axes {
+		for _, wheel := range []*Wheel{axis.leftWheel, axis.rightWheel} {
+			t := travels[i]
+			load := (t.posY - t.disp) / (restTravelFraction * t.travel)
 			if load < 0 {
 				load = 0
 			} else if load > 1.5 {
@@ -667,6 +759,47 @@ func (c *Car) WheelGroundStates() [4]WheelGroundState {
 		}
 	}
 	return states
+}
+
+// restCompressionFraction is the fraction of the
+// suspension travel compressed at rest. restTravelFraction
+// measures the rest position from the compression end of
+// the travel, so the compression at rest is its
+// complement (measured on the course: rest displacement
+// -0.29 m within [-0.34, -0.18] m, i.e. 0.05 of 0.16 m
+// from the droop end).
+const restCompressionFraction = 1 - restTravelFraction
+
+// airborneCompression is the compression fraction at or
+// below which a wheel counts as airborne for the force
+// feedback: the suspension is (nearly) at full droop, so
+// the tire has no contact patch to align against.
+const airborneCompression = 0.02
+
+// WheelCompressions returns each wheel's suspension
+// compression as a fraction of its travel, in FL, FR,
+// BL, BR order: 0 at full droop (wheel hanging free),
+// 1 at full compression. Unlike
+// WheelGroundState.LoadFactor, whose scale runs from
+// the compression end, this is the raw geometry.
+func (c *Car) WheelCompressions() [4]float64 {
+	var out [4]float64
+	for i, t := range c.wheelTravels() {
+		if t.travel <= 0 {
+			continue
+		}
+		comp := (t.disp - (t.posY - t.travel)) / t.travel
+		out[i] = min(1, max(0, comp))
+	}
+	return out
+}
+
+// compressionLoad maps a wheel's compression fraction to
+// the load scale the dive factor uses: 1.0 at rest,
+// rising linearly with compression and capped at 1.5,
+// and 0 at full droop.
+func compressionLoad(comp float64) float64 {
+	return min(1.5, comp/restCompressionFraction)
 }
 
 type WheelSuspensionState struct {

@@ -195,6 +195,14 @@ func (s *CarSystem) SteeringTorque() float64 {
 	return s.car.SteeringAlignTorque()
 }
 
+// SteeringDiveFactor returns the suspension-load
+// multiplier the last SteeringTorque call applied
+// (1.0 = rest load). For the play screen's input log,
+// so the dive effect can be tuned against real driving.
+func (s *CarSystem) SteeringDiveFactor() float64 {
+	return s.car.diveFactor
+}
+
 // MaxEngineRPM returns the engine's redline speed in revolutions
 // per minute.
 func (s *CarSystem) MaxEngineRPM() float64 {
