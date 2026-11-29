@@ -13,6 +13,28 @@ func NewHomeModel() *HomeModel {
 type HomeModel struct {
 	sceneData *data.HomeData
 	scene     *HomeScene
+
+	// stage is the course chosen on the home screen. It
+	// lives on the model (not the screen component, which
+	// is recreated per entry) so the choice survives
+	// leaving and re-entering the home view.
+	stage    data.Stage
+	stageSet bool
+}
+
+// Stage returns the stage chosen on the home screen, or
+// the default stage until one is chosen.
+func (m *HomeModel) Stage() data.Stage {
+	if !m.stageSet {
+		return data.DefaultStage
+	}
+	return m.stage
+}
+
+// SetStage records the stage chosen on the home screen.
+func (m *HomeModel) SetStage(stage data.Stage) {
+	m.stage = stage
+	m.stageSet = true
 }
 
 func (m *HomeModel) Data() *data.HomeData {

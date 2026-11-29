@@ -49,6 +49,11 @@ type homeScreenComponent struct {
 	// bound to in uimapping.json.
 	nav menuNavigator
 
+	// stageIndex is the menu's currently selected stage
+	// (an index into data.Stages), mirrored to the home
+	// model so the choice survives re-entry.
+	stageIndex int
+
 	// input is the game's inputkit provider (global state).
 	input *input.Provider
 }
@@ -68,7 +73,8 @@ func (c *homeScreenComponent) OnCreate() {
 	c.homeModel = componentData.HomeModel
 	c.playModel = componentData.PlayModel
 
-	c.nav = newMenuNavigator(3)
+	c.nav = newMenuNavigator(4)
+	c.stageIndex = stageIndexOf(c.homeModel.Stage())
 
 	homeScene := c.homeModel.Scene()
 	if homeScene == nil {
@@ -89,9 +95,10 @@ func (c *homeScreenComponent) OnDelete() {
 
 // OnFixedUpdate polls the application operations for menu
 // operation: confirm activates the selected item and up /
-// down move the selection. The scene's fixed-update
-// closure has already advanced the input provider for
-// this step.
+// down move the selection. While the stage item is
+// selected, left / right cycle the stage instead. The
+// scene's fixed-update closure has already advanced the
+// input provider for this step.
 func (c *homeScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	if c.input == nil {
 		return
@@ -109,7 +116,35 @@ func (c *homeScreenComponent) OnFixedUpdate(elapsedSeconds float64) {
 	}
 	if delta != 0 && c.nav.ApplyMove(delta) {
 		c.Invalidate()
+		return
 	}
+	if c.nav.Selected() == 1 {
+		if c.input.LeftPressed() {
+			c.cycleStage(-1)
+		} else if c.input.RightPressed() {
+			c.cycleStage(1)
+		}
+	}
+}
+
+// stageIndexOf returns the index of the stage in
+// data.Stages (0 when it is not listed).
+func stageIndexOf(stage data.Stage) int {
+	for i, candidate := range data.Stages {
+		if candidate.ID == stage.ID {
+			return i
+		}
+	}
+	return 0
+}
+
+// cycleStage moves the stage selection by delta (wrapping
+// around) and records it on the home model.
+func (c *homeScreenComponent) cycleStage(delta int) {
+	count := len(data.Stages)
+	c.stageIndex = ((c.stageIndex+delta)%count + count) % count
+	c.homeModel.SetStage(data.Stages[c.stageIndex])
+	c.Invalidate()
 }
 
 func (c *homeScreenComponent) Render() co.Instance {
@@ -155,10 +190,20 @@ func (c *homeScreenComponent) Render() co.Instance {
 					})
 				}))
 
+				co.WithChild("stage-button", co.New(widget.Button, func() {
+					co.WithData(widget.ButtonData{
+						Text:     "Stage: < " + data.Stages[c.stageIndex].Name + " >",
+						Selected: c.nav.Selected() == 1,
+					})
+					co.WithCallbackData(widget.ButtonCallbackData{
+						OnClick: c.onStageClicked,
+					})
+				}))
+
 				co.WithChild("licenses-button", co.New(widget.Button, func() {
 					co.WithData(widget.ButtonData{
 						Text:     "Licenses",
-						Selected: c.nav.Selected() == 1,
+						Selected: c.nav.Selected() == 2,
 					})
 					co.WithCallbackData(widget.ButtonCallbackData{
 						OnClick: c.onLicensesClicked,
@@ -168,7 +213,7 @@ func (c *homeScreenComponent) Render() co.Instance {
 				co.WithChild("exit-button", co.New(widget.Button, func() {
 					co.WithData(widget.ButtonData{
 						Text:     "Exit",
-						Selected: c.nav.Selected() == 2,
+						Selected: c.nav.Selected() == 3,
 					})
 					co.WithCallbackData(widget.ButtonCallbackData{
 						OnClick: c.onExitClicked,
@@ -247,16 +292,27 @@ func (c *homeScreenComponent) activateMenuItem() {
 	case 0:
 		c.onPlayClicked()
 	case 1:
-		c.onLicensesClicked()
+		// Confirming the stage item cycles it forward,
+		// like clicking it; left / right cycle it in
+		// place (see OnFixedUpdate).
+		c.cycleStage(1)
 	case 2:
+		c.onLicensesClicked()
+	case 3:
 		c.onExitClicked()
 	}
+}
+
+// onStageClicked cycles the stage forward, the mouse
+// equivalent of pressing right on the stage item.
+func (c *homeScreenComponent) onStageClicked() {
+	c.cycleStage(1)
 }
 
 func (c *homeScreenComponent) onPlayClicked() {
 	promise := model.NewLoadingPromise(
 		co.Window(c.Scope()),
-		data.LoadPlayData(c.engine, c.resourceSet),
+		data.LoadPlayData(c.engine, c.resourceSet, c.homeModel.Stage()),
 		c.playModel.SetData,
 		c.errorModel.SetError,
 	)
