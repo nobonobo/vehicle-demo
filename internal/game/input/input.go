@@ -691,7 +691,19 @@ func (p *Provider) reconcilePad() {
 	if err != nil || len(infos) == 0 {
 		return
 	}
-	pad, err := gamepad.Open(infos[0].Index)
+	// The browser also exposes the HID controllers (the
+	// wheel, the Leonardo stick) as gamepads, with a
+	// non-standard layout. Prefer the first pad with the
+	// standard mapping the pad bindings assume, and fall
+	// back to the first listed pad when there is none.
+	target := infos[0]
+	for _, info := range infos {
+		if info.Mapping == gamepad.MappingStandard {
+			target = info
+			break
+		}
+	}
+	pad, err := gamepad.Open(target.Index)
 	if err != nil {
 		return
 	}
@@ -701,7 +713,7 @@ func (p *Provider) reconcilePad() {
 		return
 	}
 	p.pad = pad
-	slog.Info("input: gamepad attached", "name", name, "index", infos[0].Index)
+	slog.Info("input: gamepad attached", "name", name, "index", target.Index, "id", target.ID)
 	if name != p.padName {
 		// The adapter type was renamed: rewrite the
 		// wirings' sources and rebuild the mappings
