@@ -9,7 +9,7 @@ require (
 	github.com/mokiat/lacking-js v0.25.0
 	github.com/mokiat/lacking-native v0.25.0
 	github.com/mokiat/lacking-studio v0.25.0
-	github.com/nobonobo/inputkit v0.2.1-0.20261129012033-ff861b93ebd3
+	github.com/nobonobo/inputkit v0.2.1
 )
 
 require (
