@@ -9,7 +9,7 @@ require (
 	github.com/mokiat/lacking-js v0.25.0
 	github.com/mokiat/lacking-native v0.25.0
 	github.com/mokiat/lacking-studio v0.25.0
-	github.com/nobonobo/inputkit v0.0.0
+	github.com/nobonobo/inputkit v0.2.1-0.20261129012033-ff861b93ebd3
 )
 
 require (
@@ -56,6 +56,4 @@ require (
 
 tool github.com/google/go-licenses/v2
 
-replace github.com/mokiat/lacking => C:\Users\nobo\Dropbox\Projects\Lacking\lacking-fork
-
-replace github.com/nobonobo/inputkit => ../inputkit
+replace github.com/mokiat/lacking => github.com/nobonobo/lacking v0.0.0-20261127045223-eb54f64e2bf0
